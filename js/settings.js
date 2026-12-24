@@ -265,6 +265,7 @@ function appearanceTabHtml() {
   const ctx = Number.isFinite(+s.poseContextCount) ? +s.poseContextCount : 3;
   const opPct = Math.round((Number.isFinite(+s.bgOpacity) ? +s.bgOpacity : 0.35) * 100);
   const blur = Number.isFinite(+s.bgBlur) ? +s.bgBlur : 0;
+  const panelBlur = Number.isFinite(+s.panelBlur) ? +s.panelBlur : 0;
   const dim = Math.round((Number.isFinite(+s.actionDim) ? +s.actionDim : 0.72) * 100);
   return `<div class="settings-stack">
     <section class="settings-card">
@@ -296,7 +297,8 @@ function appearanceTabHtml() {
     <section class="settings-card">
       <div class="card-head"><h3>Chat background &amp; readability</h3><p>Control how character artwork sits behind the conversation.</p></div>
       <div class="field"><label for="set-bg-op">Background opacity <span class="range-val" id="set-bg-op-val">${opPct}%</span></label><input id="set-bg-op" type="range" min="0" max="100" step="1" value="${opPct}"><p class="field-hint">0% hides the backdrop completely.</p></div>
-      <div class="field"><label for="set-bg-blur">Background blur <span class="range-val" id="set-bg-blur-val">${blur}px</span></label><input id="set-bg-blur" type="range" min="0" max="24" step="1" value="${blur}"></div>
+      <div class="field"><label for="set-bg-blur">Background image blur <span class="range-val" id="set-bg-blur-val">${blur}px</span></label><input id="set-bg-blur" type="range" min="0" max="24" step="1" value="${blur}"><p class="field-hint">Blur applied to the artwork itself. 0 keeps the image sharp.</p></div>
+      <div class="field"><label for="set-panel-blur">Chat window blur (glass panels) <span class="range-val" id="set-panel-blur-val">${panelBlur}px</span></label><input id="set-panel-blur" type="range" min="0" max="24" step="1" value="${panelBlur}"><p class="field-hint">Blur behind chat bars, bubbles, scenario cards and the composer. 0 keeps the artwork crisp behind them; default 0px.</p></div>
       <div class="field"><label for="set-act-dim">Action text brightness <span class="range-val" id="set-act-dim-val">${dim}%</span></label><input id="set-act-dim" type="range" min="30" max="100" step="1" value="${dim}"><p class="field-hint">Brightness of *actions* compared to spoken lines.</p></div>
       <div class="field-row">
         <div class="field"><label for="set-bg-mode">Group background layout</label><select id="set-bg-mode">${[['single', 'One character full screen'], ['split-tb', 'Split top / bottom'], ['split-lr', 'Split left / right']].map(([v, l]) => `<option value="${v}" ${(s.bgMode || 'single') === v ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
@@ -326,9 +328,11 @@ function initAppearanceTab(root) {
   });
   pct('#set-bg-op', '#set-bg-op-val');
   pct('#set-bg-blur', '#set-bg-blur-val', 'px');
+  pct('#set-panel-blur', '#set-panel-blur-val', 'px');
   pct('#set-act-dim', '#set-act-dim-val');
   q('#set-bg-op')?.addEventListener('input', (e) => document.documentElement.style.setProperty('--bg-op', String(Number(e.target.value) / 100)));
   q('#set-bg-blur')?.addEventListener('input', (e) => document.documentElement.style.setProperty('--bg-blur', e.target.value + 'px'));
+  q('#set-panel-blur')?.addEventListener('input', (e) => document.documentElement.style.setProperty('--panel-blur', e.target.value + 'px'));
   q('#set-act-dim')?.addEventListener('input', (e) => document.documentElement.style.setProperty('--act-dim', String(Number(e.target.value) / 100)));
 
   q('#set-save')?.addEventListener('click', async () => {
@@ -345,6 +349,7 @@ function initAppearanceTab(root) {
         poseContextCount: Number(q('#set-pose-ctx').value),
         bgOpacity: Number(q('#set-bg-op').value) / 100,
         bgBlur: Number(q('#set-bg-blur').value),
+        panelBlur: Number(q('#set-panel-blur').value),
         actionDim: Number(q('#set-act-dim').value) / 100,
         bgMode: q('#set-bg-mode').value,
         bgFit: q('#set-bg-fit').value,

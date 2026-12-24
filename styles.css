@@ -513,7 +513,7 @@ button.preset-row:hover, .preset-row:hover { border-color: var(--line-strong); }
 .chat-backdrop.split-lr .bg-layer.b { clip-path: inset(0 0 0 50%); }
 .chat-backdrop.split-tb .bg-layer, .chat-backdrop.split-lr .bg-layer { opacity: var(--bg-op, .35); }
 
-.chat-topbar { position: relative; z-index: 6; display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 12px 20px; background: var(--glass); backdrop-filter: blur(18px); border-bottom: 1px solid var(--line); flex: none; }
+.chat-topbar { position: relative; z-index: 6; display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 12px 20px; background: var(--glass); backdrop-filter: blur(var(--panel-blur, 0px)); border-bottom: 1px solid var(--line); flex: none; }
 .chat-head-left { display: flex; align-items: center; gap: 9px; min-width: 0; flex: 1; }
 .chat-owner-avatar { flex: none; display: flex; border-radius: 13px; transition: transform .12s; }
 .chat-owner-avatar:hover { transform: scale(1.04); }
@@ -545,7 +545,7 @@ button.preset-row:hover, .preset-row:hover { border-color: var(--line-strong); }
 .user-body .node-main { align-items: flex-end; order: 1; }
 .user-body .node-avatar { order: 2; }
 .user-node .node-main { max-width: min(680px, 84%); }
-.bubble { padding: 11px 15px; border-radius: 15px; background: var(--bubble-bg); border: 1px solid var(--bubble-border); backdrop-filter: blur(3px); font-size: 14.5px; line-height: 1.62; word-wrap: break-word; }
+.bubble { padding: 11px 15px; border-radius: 15px; background: var(--bubble-bg); border: 1px solid var(--bubble-border); backdrop-filter: blur(var(--panel-blur, 0px)); font-size: 14.5px; line-height: 1.62; word-wrap: break-word; }
 .char-bubble { border-top-left-radius: 5px; }
 .user-bubble { background: var(--bubble-user); border-color: var(--bubble-border); border-top-right-radius: 5px; color: var(--text-strong); }
 .rich-text em { font-style: italic; opacity: var(--act-dim, .72); }
@@ -571,7 +571,7 @@ button.preset-row:hover, .preset-row:hover { border-color: var(--line-strong); }
 .pose-chip .icon { width: 11px; height: 11px; }
 
 .scenario-node { width: 100%; display: flex; justify-content: center; }
-.scenario-card { width: min(100%, 760px); background: var(--glass); border: 1px solid var(--line-strong); border-radius: var(--r-lg); padding: 14px 16px; backdrop-filter: blur(6px); box-shadow: var(--shadow-sm); }
+.scenario-card { width: min(100%, 760px); background: var(--glass); border: 1px solid var(--line-strong); border-radius: var(--r-lg); padding: 14px 16px; backdrop-filter: blur(var(--panel-blur, 0px)); box-shadow: var(--shadow-sm); }
 .scenario-card.is-env, .scenario-node.is-env .scenario-card { border-color: rgba(139, 184, 255, .25); }
 .scenario-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 8px; }
 .scenario-label, .directive-label { display: inline-flex; align-items: center; gap: 6px; font-size: 10px; font-weight: 800; letter-spacing: .11em; text-transform: uppercase; color: var(--muted2); }
@@ -582,7 +582,7 @@ button.preset-row:hover, .preset-row:hover { border-color: var(--line-strong); }
 .scenario-card .rich-text em { opacity: .85; }
 
 .directive-node { display: flex; justify-content: flex-end; }
-.directive-card { max-width: min(700px, 94%); background: var(--warn-soft); border: 1px dashed rgba(217, 164, 65, .48); border-radius: var(--r-md); padding: 10px 14px; backdrop-filter: blur(8px); }
+.directive-card { max-width: min(700px, 94%); background: var(--warn-soft); border: 1px dashed rgba(217, 164, 65, .48); border-radius: var(--r-md); padding: 10px 14px; backdrop-filter: blur(var(--panel-blur, 0px)); }
 .directive-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 4px; }
 .directive-label { color: var(--amber); }
 .inj-pending-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--amber); animation: pulse 1.4s infinite; }
@@ -615,7 +615,7 @@ button.preset-row:hover, .preset-row:hover { border-color: var(--line-strong); }
 /* composer */
 .chat-composer-wrap { position: relative; z-index: 7; flex: none; padding: 0 20px 18px; background: linear-gradient(to top, var(--bg) 20%, transparent); }
 .chat-composer { max-width: 860px; margin: 0 auto; }
-.composer-card { background: var(--glass); border: 1px solid var(--line-strong); border-radius: var(--r-lg); padding: 9px 10px 8px; backdrop-filter: blur(14px); box-shadow: var(--shadow-md); display: flex; flex-direction: column; gap: 7px; transition: border-color .15s; }
+.composer-card { background: var(--glass); border: 1px solid var(--line-strong); border-radius: var(--r-lg); padding: 9px 10px 8px; backdrop-filter: blur(var(--panel-blur, 0px)); box-shadow: var(--shadow-md); display: flex; flex-direction: column; gap: 7px; transition: border-color .15s; }
 .composer-card:focus-within { border-color: #3c4046; }
 .composer-card.is-steering { border-color: rgba(217, 164, 65, .55); box-shadow: 0 0 0 1px var(--warn-soft), var(--shadow-md); }
 .composer-banner { display: flex; align-items: center; gap: 8px; padding: 7px 10px; border-radius: 10px; background: rgba(59, 130, 246, .10); border: 1px solid rgba(59, 130, 246, .28); font-size: 12px; color: var(--blue); flex-wrap: wrap; }
@@ -1007,7 +1007,7 @@ body.agent-open::after { content: ''; position: fixed; inset: 0; background: rgb
 }
 @media (max-width: 920px) {
   .mobile-only { display: inline-flex !important; }
-  .mobile-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; position: fixed; top: 0; left: 0; right: 0; height: 54px; padding: 0 8px; background: var(--glass); backdrop-filter: blur(18px); border-bottom: 1px solid var(--line); z-index: 45; }
+  .mobile-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; position: fixed; top: 0; left: 0; right: 0; height: 54px; padding: 0 8px; background: var(--glass); backdrop-filter: blur(var(--panel-blur, 0px)); border-bottom: 1px solid var(--line); z-index: 45; }
   .mobile-brand { display: inline-flex; align-items: center; gap: 7px; font-family: var(--font-display); font-size: 19px; font-weight: 600; color: var(--text-strong); }
   .brand-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
   #app { padding-top: 54px; }

@@ -589,6 +589,7 @@ const SETTINGS_DEFAULTS = {
   temperature: 0.8,
   bgOpacity: 0.35,
   bgBlur: 0,
+  panelBlur: 0,
   actionDim: 0.72,
   bgMode: 'single',
   bgSingleCharId: null,
@@ -651,7 +652,7 @@ function getSettings() {
 function updateSettings(patch) {
   const allowed = [
     'provider', 'baseUrl', 'apiKey', 'model', 'temperature', 'activePersonalityId', 'activePresetId',
-    'bgOpacity', 'bgBlur', 'actionDim', 'bgMode', 'bgSingleCharId', 'bgFit', 'poseAgent', 'poseProvider', 'poseBaseUrl', 'poseApiKey',
+    'bgOpacity', 'bgBlur', 'panelBlur', 'actionDim', 'bgMode', 'bgSingleCharId', 'bgFit', 'poseAgent', 'poseProvider', 'poseBaseUrl', 'poseApiKey',
     'poseModel', 'poseLikelihood', 'poseRecheck', 'poseContextCount', 'agentImageModel', 'agentImageEditModel',
     'agentImageBaseUrl', 'agentImageApiKey', 'agentReasoning',
     'agentOverride', 'agentProvider', 'agentBaseUrl', 'agentApiKey', 'agentModel', 'agentMaxIterations',
@@ -664,6 +665,7 @@ function updateSettings(patch) {
     let v = patch[k];
     if (k === 'bgOpacity') v = clamp(v, 0, 1, 0.35);
     if (k === 'bgBlur') v = clamp(v, 0, 24, 0);
+    if (k === 'panelBlur') v = clamp(v, 0, 24, 0);
     if (k === 'bgMode') v = ['single', 'split-tb', 'split-lr'].includes(String(v)) ? String(v) : 'single';
     if (k === 'bgFit') v = ['cover', 'contain'].includes(String(v)) ? String(v) : 'contain';
     if (k === 'bgSingleCharId') v = v || null;
