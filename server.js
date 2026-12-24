@@ -1793,7 +1793,8 @@ const AGENT_RULES = `## Ground rules
 - Prefer showing content INSIDE the conversation (formatted with markdown) over making the user open editors. Editors are for fine-tuning; you are for creation.
 - Be honest about limits: when something is not possible with your tools, say so instead of pretending.
 - Keep replies tight. One decision at a time so the user is never overwhelmed.
-- Work efficiently with tools: batch independent read calls in a single assistant message, never repeat the exact same tool call with identical arguments, and do not re-read something you already know. Once you have enough information or have finished the requested changes, stop calling tools and write the final answer immediately.`;
+- Work efficiently with tools: batch independent read calls in a single assistant message, never repeat the exact same tool call with identical arguments, and do not re-read something you already know. Once you have enough information or have finished the requested changes, stop calling tools and write the final answer immediately.
+- Reading conversations: call read_chat with mode="digest" (default) for a complete compressed overview in ONE call, or query="keyword" to search. Never page through a long conversation with linear/tree start= calls just to understand it; only use linear mode for exact wording/ids of a specific small range.`;
 
 function agentTrim(s, n = 300) {
   const t = String(s == null ? '' : s);
@@ -1958,7 +1959,100 @@ function agentReadChat(chatId, mode, opts = {}) {
     ...(isSolo && scenarioNodes[0] ? { environment: trim(scenarioNodes[0].content, 400) } : {}),
     total_nodes: Object.keys(tree.nodes).length,
   };
+  const tip = db.treeTip(tree);
+  const path = db.pathNodes(tree, tip).filter((n) => n.role !== 'root');
+  const total = path.length;
   const hasStart = opts.start !== undefined && opts.start !== null && String(opts.start).trim() !== '';
+  const speakerOf = (n) => {
+    if (n.role === 'scenario') return isSolo ? 'Environment' : 'Scenario';
+    if (n.role === 'summary') return 'Summary';
+    if (n.role === 'injection') return 'Directive';
+    if (n.role === 'user') return 'User';
+    if (n.role === 'char') {
+      if (isSolo) return 'Environment';
+      const c = n.characterId ? db.getCharacter(n.characterId) : char;
+      return c ? c.name : 'Character';
+    }
+    return n.role;
+  };
+
+  /* Search mode: find matching messages on the active branch without paging
+     through the whole conversation. */
+  const rawQuery = String(opts.query || '').trim();
+  if (rawQuery) {
+    const q = rawQuery.toLowerCase();
+    const words = q.split(/\s+/).filter((w) => w.length >= 2);
+    const matches = [];
+    for (let i = 0; i < total; i++) {
+      const n = path[i];
+      const content = String(n.content || '');
+      const lower = content.toLowerCase();
+      const hit = lower.includes(q) || (words.length > 1 && words.every((w) => lower.includes(w)));
+      if (!hit) continue;
+      matches.push({
+        index: i,
+        id: n.id,
+        role: n.role,
+        speaker: speakerOf(n),
+        content: trim(content, 560),
+      });
+      if (matches.length >= 24) break;
+    }
+    return {
+      ...meta,
+      mode: 'search',
+      query: rawQuery,
+      total_turns: total,
+      matches,
+      note: matches.length
+        ? `Found ${matches.length} matching message(s) on the active branch (max 24 shown). Use mode="linear" with start=<index> only if you need the full exact text around a match.`
+        : `No message matched "${rawQuery}" on the active branch. Try a shorter keyword or mode="digest" for an overview.`,
+    };
+  }
+
+  /* Digest mode: the whole active branch in one compact, budget-bounded call.
+     Individual messages are truncated adaptively so the result never needs
+     paging; ideal for summarising/reading a long conversation. */
+  if (mode === 'digest') {
+    const budget = AGENT_READ_BUDGET;
+    const lineFor = (n, i, cap) => {
+      const nid = n.id;
+      return `[${i}] ${speakerOf(n)}: ${String(n.content || '').replace(/\s+/g, ' ').trim().slice(0, cap)}${String(n.content || '').length > cap ? '…' : ''}`;
+    };
+    let cap = Math.max(24, Math.min(700, Math.floor((budget - 350) / Math.max(1, total)) - 32));
+    let transcript = path.map((n, i) => lineFor(n, i, cap)).join('\n');
+    while (transcript.length > budget && cap > 16) {
+      cap = Math.max(16, Math.floor(cap * 0.75));
+      transcript = path.map((n, i) => lineFor(n, i, cap)).join('\n');
+    }
+    if (transcript.length > budget) {
+      const keep = new Set();
+      path.forEach((n, i) => { if (n.role === 'scenario' || n.role === 'summary') keep.add(i); });
+      const edge = Math.max(6, Math.min(14, Math.floor(40 / Math.max(1, Math.ceil(total / 100)))));
+      for (let i = 0; i < Math.min(edge, total); i++) keep.add(i);
+      for (let i = Math.max(0, total - 24); i < total; i++) keep.add(i);
+      const lines = [];
+      let omitted = 0;
+      for (let i = 0; i < total; i++) {
+        if (keep.has(i)) {
+          if (omitted > 0) lines.push(`… [${omitted} message${omitted === 1 ? '' : 's'} omitted — use query="keyword" or mode="linear" with start=<index> to read them]`);
+          omitted = 0;
+          lines.push(lineFor(path[i], i, 180));
+        } else {
+          omitted++;
+        }
+      }
+      if (omitted > 0) lines.push(`… [${omitted} message${omitted === 1 ? '' : 's'} omitted — use query="keyword" or mode="linear" with start=<index> to read them]`);
+      transcript = lines.join('\n');
+    }
+    return {
+      ...meta,
+      mode: 'digest',
+      total_turns: total,
+      transcript,
+      note: `Compressed digest of the whole active branch in one call (${total} message${total === 1 ? '' : 's'}). Use query="keyword" to search exact details or mode="linear" with start/limit only when you need exact wording/ids. Do NOT page through the whole chat message-by-message.`,
+    };
+  }
 
   if (mode === 'tree') {
     // Deterministic DFS render first, then page by line index.
@@ -1973,13 +2067,13 @@ function agentReadChat(chatId, mode, opts = {}) {
       for (const c of hasKids ? node.children : []) walk(c, depth + 1);
     };
     walk('root', 0);
-    const total = all.length;
+    const treeTotal = all.length;
     const reqLimit = Math.max(10, Math.min(Number(opts.limit) || 100, 400));
-    let start = hasStart ? Math.max(0, Math.min(Math.floor(Number(opts.start)), Math.max(0, total - 1))) : 0;
+    let start = hasStart ? Math.max(0, Math.min(Math.floor(Number(opts.start)), Math.max(0, treeTotal - 1))) : 0;
     const lines = [];
     let used = 0;
     let i = start;
-    while (i < total && lines.length < reqLimit) {
+    while (i < treeTotal && lines.length < reqLimit) {
       const w = all[i].length + 1;
       if (used + w > AGENT_READ_BUDGET && lines.length > 0) break;
       lines.push(all[i]);
@@ -1987,24 +2081,20 @@ function agentReadChat(chatId, mode, opts = {}) {
       i++;
     }
     const end = i - 1;
-    const nextStart = i < total ? i : null;
+    const nextStart = i < treeTotal ? i : null;
     let note;
     if (nextStart != null) {
-      note = `Tree lines ${start}–${end} of ${total}. MORE LINES EXIST — call read_chat again (same chat_id + mode) with start=${nextStart} to continue.`;
+      note = `Tree lines ${start}–${end} of ${treeTotal}. MORE LINES EXIST — call read_chat with mode="tree" and start=${nextStart} only if you need exact branches; use mode="digest" or query for normal conversation context.`;
     } else if (start > 0) {
-      note = `Tree lines ${start}–${end} of ${total} — end of tree reached.`;
+      note = `Tree lines ${start}–${end} of ${treeTotal} — end of tree reached.`;
     } else {
-      note = `Whole tree, ${total} lines. A * after a role marks the ACTIVE child of its parent (the version on screen); unmarked siblings are alternative versions. Children are the messages that follow a node.`;
+      note = `Whole tree, ${treeTotal} lines. A * after a role marks the ACTIVE child of its parent (the version on screen); unmarked siblings are alternative versions. Children are the messages that follow a node.`;
     }
-    return { ...meta, mode: 'tree', total_lines: total, start, end, next_start: nextStart, tree: lines.join('\n'), note };
+    return { ...meta, mode: 'tree', total_lines: treeTotal, start, end, next_start: nextStart, tree: lines.join('\n'), note };
   }
 
-  const tip = db.treeTip(tree);
-  const path = db.pathNodes(tree, tip).filter((n) => n.role !== 'root');
-  const total = path.length;
+  // linear mode (exact messages for a specific range)
   const reqLimit = Math.max(1, Math.min(Number(opts.limit) || 20, 60));
-  // Scale per-message content length to the page size so the whole page fits
-  // the tool-result cap: big pages → terse previews, small pages → rich text.
   const contentCap = Math.max(160, Math.min(700, Math.floor(6400 / (reqLimit + 2))));
   const start = hasStart
     ? Math.max(0, Math.min(Math.floor(Number(opts.start)), Math.max(0, total - 1)))
@@ -2023,8 +2113,8 @@ function agentReadChat(chatId, mode, opts = {}) {
   const end = i - 1;
   const nextStart = i < total ? i : null;
   const hints = [];
-  if (nextStart != null) hints.push(`NEWER messages continue — call read_chat again (same chat_id + mode) with start=${nextStart}`);
-  if (start > 0) hints.push(`OLDER messages exist — lower start to page back (start=0 is the beginning)`);
+  if (nextStart != null) hints.push(`NEWER messages exist — call read_chat with start=${nextStart} ONLY if you need their exact text`);
+  if (start > 0) hints.push(`OLDER messages exist — lower start ONLY if you need their exact text`);
   return {
     ...meta,
     mode: 'linear',
@@ -2034,8 +2124,8 @@ function agentReadChat(chatId, mode, opts = {}) {
     next_start: nextStart,
     messages,
     note: hints.length
-      ? `Messages ${start}–${end} of ${total}. ${hints.join('; ')}.`
-      : `Messages ${start}–${end} of ${total} — the whole active branch has been read. Call with mode="tree" for alternative versions and branches.`,
+      ? `Messages ${start}–${end} of ${total}. ${hints.join('; ')}. For a full overview in ONE call use mode="digest"; to find something specific use query="keyword" — do not page through the whole conversation message-by-message.`
+      : `Messages ${start}–${end} of ${total} — this range has been read. Use mode="digest" for the whole branch overview, query="keyword" to search, or mode="tree" for alternative branches.`,
   };
 }
 
@@ -2070,12 +2160,13 @@ function agentToolDefs(cfg, settings = null) {
     { name: 'get_scenario', description: 'Full scenario record: title, description, full content, special notes, per-character variable values (characterVariables) and separate per-persona variable values (personaVariables).', props: { id: { type: 'string' } }, req: ['id'] },
     {
       name: 'read_chat',
-      description: 'Read a chat conversation. Without chat_id, reads the chat the user currently has open (its id is listed in your context). mode="linear" (default) returns the active branch as a transcript; mode="tree" returns every node with ALL its alternative versions/branches, marking which version is active (*). Long chats are PAGED: each result reports the range shown and next_start — call again with start=<next_start> to keep reading; lower start values reach older content (start=0 is the beginning). limit caps messages (linear) or tree lines (tree) per call (default 20; larger limits give terser previews).',
+      description: 'Read a chat conversation. Without chat_id, reads the chat the user currently has open. RECOMMENDED DEFAULT: mode="digest" returns a compact digest of the ENTIRE active branch in ONE call — use it whenever you need the gist, context, summary, or to answer questions about a long chat. Use query="keyword" to search messages directly instead of paging. Use mode="linear" only when you need exact full wording or ids for a specific range (start/limit). Use mode="tree" only when you need alternative branches/versions. NEVER page through a long chat message-by-message — switch to digest or query instead. limit caps messages (linear) or tree lines (tree) per call (default 20).',
       props: {
         chat_id: { type: 'string', description: 'Chat id to read. Omit to read the currently open chat.' },
-        mode: { type: 'string', description: '"linear" (active branch transcript) or "tree" (all versions and branches). Default "linear".' },
-        start: { type: 'integer', description: 'Page position: message index (linear) or tree-line index (tree). Omit for the most recent messages (linear) / the top of the tree (tree).' },
-        limit: { type: 'integer', description: 'Max messages (linear) or tree lines (tree) to return per call. Default 20, max 60 (linear) / 400 (tree).' },
+        mode: { type: 'string', description: '"digest" (default, whole active branch compressed in one call), "linear" (exact slice, paged), or "tree" (all versions and branches).' },
+        query: { type: 'string', description: 'Optional search text — returns matching messages on the active branch with their indices instead of paging.' },
+        start: { type: 'integer', description: 'Page position for linear/tree mode only: message index or tree-line index.' },
+        limit: { type: 'integer', description: 'Max messages (linear) or tree lines (tree) per call for linear/tree modes. Default 20.' },
       },
     },
     { name: 'create_scenario', description: `Create a scenario. content is the scene text injected at chat start; special_notes provides newline-separated important details for this scenario only; character_variables optionally seeds per-character values { "<characterId>": { "<tag>": "value" } }; persona_variables optionally seeds SEPARATE per-persona values { "<personaId>": { "<tag>": "value" } } for this scenario.`, props: { title: { type: 'string' }, description: { type: 'string' }, content: { type: 'string' }, special_notes: { type: 'string', description: 'Newline-separated details for this scenario only' }, character_variables: { type: 'object' }, persona_variables: { type: 'object' } }, req: ['title', 'content'] },
@@ -2468,7 +2559,9 @@ async function runAgentTool(name, args, settings, cfg) {
     case 'read_chat': {
       const chatId = args.chat_id || cfg.activeChatId;
       if (!chatId) throw new Error('No chat_id given and the user has no chat open right now.');
-      const r = agentReadChat(chatId, args.mode === 'tree' ? 'tree' : 'linear', { start: args.start, limit: args.limit });
+      const modeArg = String(args.mode || 'digest').toLowerCase();
+      const mode = ['linear', 'tree', 'digest'].includes(modeArg) ? modeArg : 'digest';
+      const r = agentReadChat(chatId, mode, { start: args.start, limit: args.limit, query: args.query });
       if (!r) throw new Error('Chat not found: ' + chatId);
       return r;
     }

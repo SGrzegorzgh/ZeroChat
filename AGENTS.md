@@ -188,7 +188,7 @@ Long-running assistant conversation stored in `agent_messages` (persisted thread
   - `list_personas`, `get_persona`, `create_persona`, `update_persona`, `set_persona_variables`, `set_active_persona`.
   - `list_presets`, `get_preset`, `create_preset`, `update_preset`, `delete_preset`, `set_active_preset`.
   - `list_poses`, `create_pose`, `update_pose`, `set_default_pose`, `delete_pose`.
-  - `read_chat`: Reads open chat or specified `chat_id` in `linear` (transcript) or `tree` (branches) modes with pagination (`start`/`limit`); identifies solo/group chats and includes solo environment text.
+  - `read_chat`: Defaults to one-call `digest` overview of the whole active branch; supports `query` keyword search, exact `linear` range slices and `tree` branch mode; identifies solo/group chats and includes solo environment text.
   - `generate_image`, `edit_image`, `apply_image`: Image generation, editing, and portrait/pose application.
 - **Session Checkpoints & Rollbacks**:
   - Atomic database checkpoint (`agent-session-checkpoint.db`) taken before the first mutation.
