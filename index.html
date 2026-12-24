@@ -38,6 +38,12 @@
               New character
             </span>
           </button>
+          <button id="new-solo-chat-btn" class="btn btn-ghost" style="width:100%;margin-bottom:6px" type="button" title="A character-less chat: you are alone and only the environment is described">
+            <span style="display:inline-flex;align-items:center;gap:8px;justify-content:center">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:16px;height:16px"><path d="M3 20h18"/><path d="m5 20 5-10 4 7 2-4 3 7"/><circle cx="17" cy="5" r="2"/></svg>
+              Solo environment chat
+            </span>
+          </button>
           <button id="new-group-chat-btn" class="btn btn-ghost" style="width:100%;margin-bottom:6px">
             <span style="display:inline-flex;align-items:center;gap:8px;justify-content:center">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:16px;height:16px"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
@@ -215,6 +221,7 @@
                 </button>
               </div>
             </div>
+            <div id="directive-attach-chips" class="directive-attach-chips hidden"></div>
             <div class="touch-resize-handle" id="composer-touch-handle" title="Drag up to extend height, down to shrink"><span></span></div>
             <div class="composer-row">
               <div class="menu-wrap composer-actions-wrap" id="composer-actions-wrap">
@@ -222,6 +229,12 @@
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z"/></svg>
                 </button>
                 <div class="menu composer-actions-menu" id="composer-actions-menu"></div>
+              </div>
+              <div class="menu-wrap composer-actions-wrap hidden" id="directive-attach-wrap">
+                <button type="button" id="directive-attach-btn" class="steer-btn" aria-label="Attach saved characters to directive" title="Attach saved characters to this directive">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M19 8v6M22 11h-6"/></svg>
+                </button>
+                <div class="menu composer-actions-menu" id="directive-attach-menu"></div>
               </div>
               <textarea id="msg-input" rows="1" placeholder="Say something..."></textarea>
               <button id="inject-btn" class="comp-btn hidden" aria-label="Send as directive" disabled></button>
@@ -1130,6 +1143,32 @@
         <button id="se-play" class="btn btn-ghost hidden" type="button">Play with character…</button>
         <span class="spacer"></span>
         <button id="se-save" class="btn btn-primary" type="button">Save scenario</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal" id="modal-solo-chat">
+    <div class="modal-card">
+      <div class="m-head">
+        <div>
+          <h3>Solo environment chat</h3>
+          <p class="m-sub">A chat with no specified character — you are on your own, and only the environment is described.</p>
+        </div>
+        <button class="icon-btn tiny" data-close aria-label="Close">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+      <div class="m-body">
+        <div class="field">
+          <label for="solo-env-input">Describe the environment</label>
+          <textarea id="solo-env-input" rows="6" placeholder="e.g. *A rain-soaked neon alley at midnight. Water drips from rusted fire escapes, and a distant train rumbles beneath the street...*"></textarea>
+          <p class="m-note" style="margin-top:8px">Only the place, atmosphere and surroundings are described. You can later steer the scene with an OOC directive and attach saved characters for your solo character to meet.</p>
+        </div>
+      </div>
+      <div class="m-foot">
+        <span class="spacer"></span>
+        <button class="btn btn-ghost" data-close type="button">Cancel</button>
+        <button id="solo-start-btn" class="btn btn-primary" type="button">Start solo chat</button>
       </div>
     </div>
   </div>
