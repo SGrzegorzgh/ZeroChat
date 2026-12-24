@@ -3071,11 +3071,11 @@ function agentShapeOpenAIDone(json, cfg) {
   return { text, toolCalls: calls, finishReason: fin };
 }
 
-async function agentCallOpenAIPlain(cfg, system, messages, tools, signal) {
+async function agentCallOpenAIPlain(cfg, system, messages, tools, signal, opts = {}) {
   const base = agentNormBase(cfg.baseUrl);
   const headers = { 'content-type': 'application/json', ...(cfg.apiKey ? { authorization: 'Bearer ' + cfg.apiKey } : {}) };
   const out = { model: cfg.model, messages: [{ role: 'system', content: system }, ...messages] };
-  if (tools && tools.length) { out.tools = tools; out.tool_choice = 'auto'; }
+  if (tools && tools.length) { out.tools = tools; out.tool_choice = opts.toolChoice || 'auto'; }
   if (typeof cfg.temperature === 'number') out.temperature = cfg.temperature;
   if (cfg.reasoning === 'off') {
     if (cfg.provider === 'openrouter') out.reasoning = { enabled: false };
@@ -3212,16 +3212,34 @@ async function agentCallAnthropicPlain(cfg, system, messages, tools, signal) {
   return agentShapeAnthropicDone(r.json, cfg);
 }
 
-/* One last tool-free call when the tool loop hits its step budget, so the user
+/* One last forced-answer call when the tool loop has to stop, so the user
    receives a real answer instead of a generic "I paused" placeholder. */
-async function agentFinalizeTurn(cfg, system, rows, signal) {
-  const reminder = system + '\n\n## Tool-step budget reached\nYou have reached the maximum number of tool steps for this turn. Do not call any tools. Summarize what you found or changed, and give the user a clear final answer or concrete next step now.';
+async function agentFinalizeTurn(cfg, system, rows, signal, tools = [], reason = 'step limit') {
+  const why = reason === 'duplicate'
+    ? 'The tool loop stopped because the same tool call kept repeating without progress.'
+    : 'You have reached the maximum number of tool steps for this turn.';
+  const reminder = system + `\n\n## Tool loop stopped: ${reason}\n${why} Do not call any tools. Summarize what you found or changed, and give the user a clear final answer or concrete next step now.`;
   if (cfg.provider === 'anthropic') {
     const resp = await agentCallAnthropicPlain(cfg, reminder, mapAgentHistoryAnthropic(rows), [], signal);
-    return String(resp.text || '').trim();
+    const text = String(resp.text || '').trim();
+    if (text) return text;
+    throw new Error('Final Anthropic response was empty');
   }
-  const resp = await agentCallOpenAIPlain(cfg, reminder, mapAgentHistoryOpenAI(rows), [], signal);
-  return String(resp.text || '').trim();
+  const history = mapAgentHistoryOpenAI(rows);
+  try {
+    const resp = await agentCallOpenAIPlain(cfg, reminder, history, [], signal);
+    const text = String(resp.text || '').trim();
+    if (text) return text;
+  } catch (firstErr) {
+    /* Some strict providers reject tool-role history when no `tools` field is
+       present. Retry with tool definitions included but tool_choice="none". */
+    tlog('agent', `↻ plain finalizer failed (${firstErr.message}) — retrying with tool_choice=none`);
+    const resp = await agentCallOpenAIPlain(cfg, reminder, history, tools, signal, { toolChoice: 'none' });
+    const text = String(resp.text || '').trim();
+    if (text) return text;
+    throw firstErr;
+  }
+  throw new Error('Final response was empty');
 }
 
 /* ---- History mapping ------------------------------------------------------ */
@@ -3511,6 +3529,8 @@ async function runAgentChat(body, emit, ctrl) {
   /* Identical tool calls repeated inside one turn are skipped so a confused
      model cannot burn the whole step budget re-running the same read. */
   const seenToolCalls = new Map();
+  let consecutiveNoProgress = 0;
+  let stopReason = 'step limit';
 
   try {
     for (let iter = 0; iter < maxIterations; iter++) {
@@ -3572,9 +3592,16 @@ async function runAgentChat(body, emit, ctrl) {
           emit({ type: 'tool_result', id: call.id, name: call.name, ok, error, result });
         }
         if (!turnProgress) {
-          tlog('agent', '↻ only duplicate tool calls this round — stopping tool loop to finalize');
-          break;
+          consecutiveNoProgress++;
+          tlog('agent', `↻ only duplicate tool calls this round (${consecutiveNoProgress}/2) — giving the model another chance`);
+          if (consecutiveNoProgress >= 2) {
+            stopReason = 'duplicate';
+            tlog('agent', '↻ no progress after duplicate tool rounds — stopping tool loop to finalize');
+            break;
+          }
+          continue;
         }
+        consecutiveNoProgress = 0;
         continue;
       }
 
@@ -3593,13 +3620,19 @@ async function runAgentChat(body, emit, ctrl) {
       return;
     }
 
-    let fallback = 'I hit the tool-step limit for this turn before wrapping up. The completed tool steps are saved — tell me to continue and I will finish from here.';
+    let fallback = stopReason === 'duplicate'
+      ? 'I stopped because my tool calls kept repeating the same step. The completed tool results are saved — tell me to continue and I will finish from here.'
+      : `I hit the tool-step limit (${maxIterations}) for this turn before wrapping up. The completed tool steps are saved — tell me to continue and I will finish from here.`;
     try {
       emit({ type: 'status', status: 'thinking' });
-      const finalized = await agentFinalizeTurn(cfg, system, rows, ctrl.signal);
+      const finalized = await agentFinalizeTurn(cfg, system, rows, ctrl.signal, tools, stopReason);
       if (finalized) fallback = finalized;
     } catch (e) {
-      tlog('agent', `⚠ final answer after tool budget failed: ${e.message}`);
+      tlog('agent', `⚠ final answer after tool stop failed: ${e.message}`);
+      try {
+        const changes = db.getAgentChanges().map((c) => c.action).slice(-4);
+        if (changes.length) fallback += ` Completed so far: ${changes.join('; ')}.`;
+      } catch {}
     }
     db.addAgentMessage({ role: 'assistant', content: fallback });
     if (activeAgentGen) {
@@ -3609,7 +3642,7 @@ async function runAgentChat(body, emit, ctrl) {
       setTimeout(() => { if (activeAgentGen && activeAgentGen.text === fallback) activeAgentGen = null; }, 120000);
     }
     emit({ type: 'done', text: fallback });
-    tlog('agent', `⚠ turn exhausted ${maxIterations} iterations in ${Date.now() - turnT0}ms — ${toolRuns} tool run(s); finalized without tools`);
+    tlog('agent', `⚠ tool loop stopped (${stopReason}) after ${toolRuns} tool run(s) in ${Date.now() - turnT0}ms; finalized without tools`);
   } catch (err) {
     if (activeAgentGen) {
       activeAgentGen.active = false;
