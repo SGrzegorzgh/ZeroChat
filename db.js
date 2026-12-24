@@ -612,6 +612,7 @@ const SETTINGS_DEFAULTS = {
   agentBaseUrl: '',
   agentApiKey: '',
   agentModel: '',
+  agentMaxIterations: 30,
   aiEditEnabled: true,
   longChatStrategy: 'nothing',
   maxContextTokens: 8192,
@@ -653,7 +654,7 @@ function updateSettings(patch) {
     'bgOpacity', 'bgBlur', 'actionDim', 'bgMode', 'bgSingleCharId', 'bgFit', 'poseAgent', 'poseProvider', 'poseBaseUrl', 'poseApiKey',
     'poseModel', 'poseLikelihood', 'poseRecheck', 'poseContextCount', 'agentImageModel', 'agentImageEditModel',
     'agentImageBaseUrl', 'agentImageApiKey', 'agentReasoning',
-    'agentOverride', 'agentProvider', 'agentBaseUrl', 'agentApiKey', 'agentModel',
+    'agentOverride', 'agentProvider', 'agentBaseUrl', 'agentApiKey', 'agentModel', 'agentMaxIterations',
     'aiEditEnabled', 'longChatStrategy', 'maxContextTokens', 'compactThreshold', 'compactKeepRatio',
     'autoTitleEnabled', 'autoTitleInterval', 'autoTitleIdleMinutes', 'multiCharEnabled', 'multiCharMaxRounds', 'agentSidebarEnabled'
   ];
@@ -686,6 +687,7 @@ function updateSettings(patch) {
     if (k === 'autoTitleInterval') v = Math.round(clamp(v, 2, 100, 6));
     if (k === 'autoTitleIdleMinutes') v = Math.round(clamp(v, 5, 10080, 60));
     if (k === 'multiCharMaxRounds') v = Math.round(clamp(v, 1, 10, 2));
+    if (k === 'agentMaxIterations') v = Math.round(clamp(v, 1, 100, 30));
     up.run(k, JSON.stringify(v));
   }
   return getSettings();

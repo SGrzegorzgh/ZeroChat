@@ -1687,7 +1687,11 @@ let activeAgentGen = null; // { active, done, text, error, startedAt }
 /* execute server-side. Non-streaming fallback when a provider can't stream. */
 /* ==-==-==-==-==-==-==-==-==-==-==-==-==-==-==-==-==-==-==-==-==-==-==-==-=== */
 
-const AGENT_MAX_ITERATIONS = 12;
+const AGENT_DEFAULT_MAX_ITERATIONS = 30;
+function agentMaxIterations(settings) {
+  const n = Number(settings && settings.agentMaxIterations);
+  return Number.isFinite(n) ? Math.min(100, Math.max(1, Math.round(n))) : AGENT_DEFAULT_MAX_ITERATIONS;
+}
 const AGENT_HISTORY_LIMIT = 80;
 const AGENT_TOOL_RESULT_CAP = 8000;
 
@@ -3493,7 +3497,8 @@ async function runAgentChat(body, emit, ctrl) {
 
   const system = buildAgentSystem(settings, activeChatId);
   const tools = agentToolDefs(cfg);
-  tlog('agent', `system prompt ${system.length}ch, ${tools.length} tools${tools.length ? ' (' + tools.map((t) => t.function.name).join(', ') + ')' : ''}`);
+  const maxIterations = agentMaxIterations(settings);
+  tlog('agent', `system prompt ${system.length}ch, ${tools.length} tools${tools.length ? ' (' + tools.map((t) => t.function.name).join(', ') + ')' : ''} | max steps ${maxIterations}`);
 
   /* Text deltas stream straight through to the drawer as they arrive. */
   const onDelta = (t) => {
@@ -3508,10 +3513,10 @@ async function runAgentChat(body, emit, ctrl) {
   const seenToolCalls = new Map();
 
   try {
-    for (let iter = 0; iter < AGENT_MAX_ITERATIONS; iter++) {
+    for (let iter = 0; iter < maxIterations; iter++) {
       emit({ type: 'status', status: 'thinking' });
       const llmT0 = Date.now();
-      tlog('agent', `── LLM call #${iter + 1}/${AGENT_MAX_ITERATIONS}`);
+      tlog('agent', `── LLM call #${iter + 1}/${maxIterations}`);
       let resp;
       if (cfg.provider === 'anthropic') {
         resp = await agentCallAnthropic(cfg, system, mapAgentHistoryAnthropic(rows), tools, ctrl.signal, onDelta);
@@ -3604,7 +3609,7 @@ async function runAgentChat(body, emit, ctrl) {
       setTimeout(() => { if (activeAgentGen && activeAgentGen.text === fallback) activeAgentGen = null; }, 120000);
     }
     emit({ type: 'done', text: fallback });
-    tlog('agent', `⚠ turn exhausted ${AGENT_MAX_ITERATIONS} iterations in ${Date.now() - turnT0}ms — ${toolRuns} tool run(s); finalized without tools`);
+    tlog('agent', `⚠ turn exhausted ${maxIterations} iterations in ${Date.now() - turnT0}ms — ${toolRuns} tool run(s); finalized without tools`);
   } catch (err) {
     if (activeAgentGen) {
       activeAgentGen.active = false;

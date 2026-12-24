@@ -367,6 +367,11 @@ function featuresTabHtml() {
       <div class="card-head"><h3>Assistant &amp; editing</h3><p>Turn optional helpers on or off to keep the interface focused.</p></div>
       <div class="setting-row"><div class="setting-text"><div class="setting-title">Build Agent drawer</div><div class="setting-desc">Shows the AI Agent button that can create characters, scenarios, images and site content with you.</div></div><label class="switch"><input type="checkbox" id="set-feat-agent" ${s.agentSidebarEnabled !== false ? 'checked' : ''}><span></span></label></div>
       <div class="setting-row"><div class="setting-text"><div class="setting-title">On-the-fly AI response editing</div><div class="setting-desc">Adds a Rewrite button on character replies to adjust them with a quick AI instruction.</div></div><label class="switch"><input type="checkbox" id="set-feat-ai-edit" ${s.aiEditEnabled !== false ? 'checked' : ''}><span></span></label></div>
+      <div class="field" style="padding-top:14px">
+        <label for="set-agent-max-iterations">Build Agent max tool steps per turn</label>
+        <input id="set-agent-max-iterations" type="number" min="1" max="100" step="1" value="${Number.isFinite(+s.agentMaxIterations) ? Math.round(+s.agentMaxIterations) : 30}">
+        <p class="field-hint">Maximum tool-call rounds the Agent may use in a single message before it must wrap up. Default 30, max 100. Duplicate or stalled calls are still stopped automatically.</p>
+      </div>
       <div class="setting-row"><div class="setting-text"><div class="setting-title">Automatic chat titles</div><div class="setting-desc">Ask the AI for a short evocative title as a conversation grows.</div></div><label class="switch"><input type="checkbox" id="set-feat-auto-title" ${s.autoTitleEnabled !== false ? 'checked' : ''}><span></span></label></div>
       <div id="set-title-fields" class="sub-fields ${s.autoTitleEnabled !== false ? '' : 'hidden'}">
         <div class="field-row">
@@ -421,6 +426,7 @@ function initFeaturesTab(root) {
     try {
       await updateSettings({
         agentSidebarEnabled: q('#set-feat-agent').checked,
+        agentMaxIterations: Math.min(100, Math.max(1, Math.round(Number(q('#set-agent-max-iterations').value) || 30))),
         aiEditEnabled: q('#set-feat-ai-edit').checked,
         autoTitleEnabled: q('#set-feat-auto-title').checked,
         autoTitleInterval: Number(q('#set-title-interval').value) || 6,

@@ -178,7 +178,7 @@ Characters support multiple poses (`poses` table) containing an image and descri
 Long-running assistant conversation stored in `agent_messages` (persisted thread; clearing snapshots the DB first).
 - **Endpoint**: `POST /api/agent/chat` (SSE). Delivers events: `delta`, `status`, `tool_call`, `tool_result`, `done`, `error`.
 - **Live Context Injection**: Every turn calls `buildAgentSystem(settings)`, injecting persona, active preset writing rules, presets library overview, characters/scenarios/solo-scene rosters and recent conversations.
-- **Tool-Calling Loop**: Supports up to 8 iterations with live delta streaming (`agentCallOpenAI` / `agentCallAnthropic`), graceful fallback to non-streaming retries, and JSON-aware result capping (`capToolResultJson`).
+- **Tool-Calling Loop**: Iteration budget configurable via `agentMaxIterations` setting (default 30, max 100) with live delta streaming (`agentCallOpenAI` / `agentCallAnthropic`), graceful fallback to non-streaming retries, and JSON-aware result capping (`capToolResultJson`).
 - **Tools**:
   - `site_overview`, `list_characters`, `get_character`, `create_character`, `update_character`, `set_character_variables`, `delete_character`.
   - `set_signature_scenario`: Dedicated tool for managing character signature opening scenes.
