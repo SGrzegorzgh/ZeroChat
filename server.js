@@ -1687,7 +1687,7 @@ let activeAgentGen = null; // { active, done, text, error, startedAt }
 /* execute server-side. Non-streaming fallback when a provider can't stream. */
 /* ==-==-==-==-==-==-==-==-==-==-==-==-==-==-==-==-==-==-==-==-==-==-==-==-=== */
 
-const AGENT_MAX_ITERATIONS = 8;
+const AGENT_MAX_ITERATIONS = 12;
 const AGENT_HISTORY_LIMIT = 80;
 const AGENT_TOOL_RESULT_CAP = 8000;
 
@@ -1788,7 +1788,8 @@ const AGENT_RULES = `## Ground rules
 - After any successful action, tell the user exactly what changed and what the next sensible step is.
 - Prefer showing content INSIDE the conversation (formatted with markdown) over making the user open editors. Editors are for fine-tuning; you are for creation.
 - Be honest about limits: when something is not possible with your tools, say so instead of pretending.
-- Keep replies tight. One decision at a time so the user is never overwhelmed.`;
+- Keep replies tight. One decision at a time so the user is never overwhelmed.
+- Work efficiently with tools: batch independent read calls in a single assistant message, never repeat the exact same tool call with identical arguments, and do not re-read something you already know. Once you have enough information or have finished the requested changes, stop calling tools and write the final answer immediately.`;
 
 function agentTrim(s, n = 300) {
   const t = String(s == null ? '' : s);
@@ -2981,7 +2982,8 @@ function agentProviderError(status, body, providerLabel) {
 async function agentCallOpenAI(cfg, system, messages, tools, signal, onDelta) {
   const base = agentNormBase(cfg.baseUrl);
   const headers = { 'content-type': 'application/json', ...(cfg.apiKey ? { authorization: 'Bearer ' + cfg.apiKey } : {}) };
-  const out = { model: cfg.model, messages: [{ role: 'system', content: system }, ...messages], tools, tool_choice: 'auto', stream: true };
+  const out = { model: cfg.model, messages: [{ role: 'system', content: system }, ...messages], stream: true };
+  if (tools && tools.length) { out.tools = tools; out.tool_choice = 'auto'; }
   if (typeof cfg.temperature === 'number') out.temperature = cfg.temperature;
   if (cfg.reasoning === 'off') {
     if (cfg.provider === 'openrouter') out.reasoning = { enabled: false };
@@ -3068,7 +3070,8 @@ function agentShapeOpenAIDone(json, cfg) {
 async function agentCallOpenAIPlain(cfg, system, messages, tools, signal) {
   const base = agentNormBase(cfg.baseUrl);
   const headers = { 'content-type': 'application/json', ...(cfg.apiKey ? { authorization: 'Bearer ' + cfg.apiKey } : {}) };
-  const out = { model: cfg.model, messages: [{ role: 'system', content: system }, ...messages], tools, tool_choice: 'auto' };
+  const out = { model: cfg.model, messages: [{ role: 'system', content: system }, ...messages] };
+  if (tools && tools.length) { out.tools = tools; out.tool_choice = 'auto'; }
   if (typeof cfg.temperature === 'number') out.temperature = cfg.temperature;
   if (cfg.reasoning === 'off') {
     if (cfg.provider === 'openrouter') out.reasoning = { enabled: false };
@@ -3105,10 +3108,12 @@ async function agentCallAnthropic(cfg, system, messages, tools, signal, onDelta)
     model: cfg.model,
     system,
     messages,
-    tools: tools.map((t) => ({ name: t.function.name, description: t.function.description, input_schema: t.function.parameters })),
     max_tokens: 4096,
     stream: true,
   };
+  if (tools && tools.length) {
+    body.tools = tools.map((t) => ({ name: t.function.name, description: t.function.description, input_schema: t.function.parameters }));
+  }
   if (cfg.reasoning === 'off') {
     body.thinking = { type: 'disabled' };
   } else if (cfg.reasoning && cfg.reasoning !== 'default') {
@@ -3182,9 +3187,11 @@ async function agentCallAnthropicPlain(cfg, system, messages, tools, signal) {
     model: cfg.model,
     system,
     messages,
-    tools: tools.map((t) => ({ name: t.function.name, description: t.function.description, input_schema: t.function.parameters })),
     max_tokens: 4096,
   };
+  if (tools && tools.length) {
+    body.tools = tools.map((t) => ({ name: t.function.name, description: t.function.description, input_schema: t.function.parameters }));
+  }
   if (cfg.reasoning === 'off') {
     body.thinking = { type: 'disabled' };
   } else if (cfg.reasoning && cfg.reasoning !== 'default') {
@@ -3199,6 +3206,18 @@ async function agentCallAnthropicPlain(cfg, system, messages, tools, signal) {
   if (r.aborted) throw new Error('Aborted');
   if (r.status !== 200 || !r.json) throw agentProviderError(r.status, r.json || r.text, 'AI provider');
   return agentShapeAnthropicDone(r.json, cfg);
+}
+
+/* One last tool-free call when the tool loop hits its step budget, so the user
+   receives a real answer instead of a generic "I paused" placeholder. */
+async function agentFinalizeTurn(cfg, system, rows, signal) {
+  const reminder = system + '\n\n## Tool-step budget reached\nYou have reached the maximum number of tool steps for this turn. Do not call any tools. Summarize what you found or changed, and give the user a clear final answer or concrete next step now.';
+  if (cfg.provider === 'anthropic') {
+    const resp = await agentCallAnthropicPlain(cfg, reminder, mapAgentHistoryAnthropic(rows), [], signal);
+    return String(resp.text || '').trim();
+  }
+  const resp = await agentCallOpenAIPlain(cfg, reminder, mapAgentHistoryOpenAI(rows), [], signal);
+  return String(resp.text || '').trim();
 }
 
 /* ---- History mapping ------------------------------------------------------ */
@@ -3484,6 +3503,9 @@ async function runAgentChat(body, emit, ctrl) {
   let toolRuns = 0;
   /* Data URL -> attachment id for images this turn already saved (dedupe). */
   const turnImageIds = new Map();
+  /* Identical tool calls repeated inside one turn are skipped so a confused
+     model cannot burn the whole step budget re-running the same read. */
+  const seenToolCalls = new Map();
 
   try {
     for (let iter = 0; iter < AGENT_MAX_ITERATIONS; iter++) {
@@ -3502,19 +3524,30 @@ async function runAgentChat(body, emit, ctrl) {
       if (resp.toolCalls && resp.toolCalls.length) {
         const arow = db.addAgentMessage({ role: 'assistant', content: resp.text || '', toolCalls: resp.toolCalls });
         rows.push(arow);
+        let turnProgress = false;
         for (const call of resp.toolCalls) {
           emit({ type: 'tool_call', id: call.id, name: call.name, args: call.args || {} });
           const toolT0 = Date.now();
           tlog('agent', `🔧 tool ${toolRuns + 1}: ${call.name}(${truncArg(call.args)})`);
+          const callSig = call.name + '::' + JSON.stringify(call.args || {});
           let ok = true;
           let result = null;
           let error = null;
-          try {
-            result = await runAgentTool(call.name, call.args || {}, settings, cfg);
-          } catch (e) {
+          if (seenToolCalls.has(callSig)) {
             ok = false;
-            error = String(e.message || e);
+            error = `Duplicate call skipped: ${call.name} was already executed with identical arguments earlier in this turn. Use that earlier result and do not call it again.`;
             result = { error };
+            tlog('agent', `🔁 duplicate tool call skipped: ${call.name}(${truncArg(call.args)})`);
+          } else {
+            seenToolCalls.set(callSig, true);
+            turnProgress = true;
+            try {
+              result = await runAgentTool(call.name, call.args || {}, settings, cfg);
+            } catch (e) {
+              ok = false;
+              error = String(e.message || e);
+              result = { error };
+            }
           }
           toolRuns++;
           /* Save any produced image as a persistent attachment (id-referenced)
@@ -3532,6 +3565,10 @@ async function runAgentChat(body, emit, ctrl) {
           });
           rows.push(trow);
           emit({ type: 'tool_result', id: call.id, name: call.name, ok, error, result });
+        }
+        if (!turnProgress) {
+          tlog('agent', '↻ only duplicate tool calls this round — stopping tool loop to finalize');
+          break;
         }
         continue;
       }
@@ -3551,7 +3588,14 @@ async function runAgentChat(body, emit, ctrl) {
       return;
     }
 
-    const fallback = 'I ran several tool steps and paused to avoid looping. Tell me to continue if I should keep going.';
+    let fallback = 'I hit the tool-step limit for this turn before wrapping up. The completed tool steps are saved — tell me to continue and I will finish from here.';
+    try {
+      emit({ type: 'status', status: 'thinking' });
+      const finalized = await agentFinalizeTurn(cfg, system, rows, ctrl.signal);
+      if (finalized) fallback = finalized;
+    } catch (e) {
+      tlog('agent', `⚠ final answer after tool budget failed: ${e.message}`);
+    }
     db.addAgentMessage({ role: 'assistant', content: fallback });
     if (activeAgentGen) {
       activeAgentGen.active = false;
@@ -3560,7 +3604,7 @@ async function runAgentChat(body, emit, ctrl) {
       setTimeout(() => { if (activeAgentGen && activeAgentGen.text === fallback) activeAgentGen = null; }, 120000);
     }
     emit({ type: 'done', text: fallback });
-    tlog('agent', `⚠ turn exhausted ${AGENT_MAX_ITERATIONS} iterations in ${Date.now() - turnT0}ms — ${toolRuns} tool run(s); replied with a continue-note`);
+    tlog('agent', `⚠ turn exhausted ${AGENT_MAX_ITERATIONS} iterations in ${Date.now() - turnT0}ms — ${toolRuns} tool run(s); finalized without tools`);
   } catch (err) {
     if (activeAgentGen) {
       activeAgentGen.active = false;
