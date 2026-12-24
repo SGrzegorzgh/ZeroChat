@@ -4,7 +4,7 @@ import { api, bootstrap, emit } from './api.js';
 export function openImportDialog() {
   openModal({
     title: 'Import library data',
-    subtitle: 'Add characters, scenarios, personas or variables from a ZeroChat / compatible JSON file.',
+    subtitle: 'Add characters, scenarios, saved solo scenes, personas or variables from a ZeroChat / compatible JSON file.',
     size: 'md',
     body: `<div class="import-drop" id="import-drop">
       <div class="import-icon">${icon('upload')}</div>
@@ -32,6 +32,7 @@ export function openImportDialog() {
           const parts = [];
           if (imp.characters) parts.push(`${imp.characters} character${imp.characters === 1 ? '' : 's'}`);
           if (imp.scenarios) parts.push(`${imp.scenarios} scenario${imp.scenarios === 1 ? '' : 's'}`);
+          if (imp.soloScenes) parts.push(`${imp.soloScenes} solo scene${imp.soloScenes === 1 ? '' : 's'}`);
           if (imp.personas) parts.push(`${imp.personas} persona${imp.personas === 1 ? '' : 's'}`);
           if (imp.variables) parts.push(`${imp.variables} variable value${imp.variables === 1 ? '' : 's'}`);
           status.className = 'import-status success';

@@ -108,6 +108,13 @@ CREATE TABLE IF NOT EXISTS scenarios (
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS solo_scenes (
+  id TEXT PRIMARY KEY,
+  title TEXT NOT NULL DEFAULT '',
+  content TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS poses (
   id TEXT PRIMARY KEY,
   character_id TEXT NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
@@ -858,6 +865,60 @@ function deleteScenario(id) {
   return { ok: true };
 }
 
+/* ---- Saved solo scenes (reusable environment-only openings) -------------- */
+function shapeSoloScene(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    title: row.title || '',
+    content: row.content || '',
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function getSoloScenes() {
+  return db.prepare('SELECT * FROM solo_scenes ORDER BY updated_at DESC, created_at DESC').all().map(shapeSoloScene);
+}
+
+function getSoloScene(id) {
+  const row = db.prepare('SELECT * FROM solo_scenes WHERE id = ?').get(id);
+  return shapeSoloScene(row);
+}
+
+function createSoloScene({ title, content }) {
+  const text = String(content || '').trim();
+  if (!text) throw new Error('Describe the environment first');
+  const id = 'solo-' + uid();
+  const now = Date.now();
+  db.prepare('INSERT INTO solo_scenes (id, title, content, created_at, updated_at) VALUES (?,?,?,?,?)')
+    .run(id, String(title || '').trim().slice(0, 120), text, now, now);
+  return getSoloScene(id);
+}
+
+function updateSoloScene(id, fields = {}) {
+  const row = db.prepare('SELECT * FROM solo_scenes WHERE id = ?').get(id);
+  if (!row) return null;
+  const sets = [];
+  const vals = [];
+  if (fields.title !== undefined) { sets.push('title = ?'); vals.push(String(fields.title || '').trim().slice(0, 120)); }
+  if (fields.content !== undefined) {
+    const text = String(fields.content || '').trim();
+    if (!text) throw new Error('Describe the environment first');
+    sets.push('content = ?'); vals.push(text);
+  }
+  if (!sets.length) return getSoloScene(id);
+  sets.push('updated_at = ?'); vals.push(Date.now()); vals.push(id);
+  db.prepare(`UPDATE solo_scenes SET ${sets.join(', ')} WHERE id = ?`).run(...vals);
+  return getSoloScene(id);
+}
+
+function deleteSoloScene(id) {
+  snapshotBeforeDestructive();
+  db.prepare('DELETE FROM solo_scenes WHERE id = ?').run(id);
+  return { ok: true };
+}
+
 function getCharacters() {
   return db.prepare('SELECT * FROM characters WHERE COALESCE(is_environment, 0) = 0 ORDER BY created_at').all().map((r) => shapeCharacter(r, true));
 }
@@ -923,6 +984,7 @@ function createChatInternal(characterId, scenarioId = null, initialScenarioConte
   if (!c) throw new Error('Character not found');
   let sc = null;
   let scenarioContent = '';
+  let presetTitle = '';
   if (initialScenarioContent && typeof initialScenarioContent === 'object') {
     if (!initialMessages && Array.isArray(initialScenarioContent.messages)) {
       initialMessages = initialScenarioContent.messages;
@@ -930,10 +992,13 @@ function createChatInternal(characterId, scenarioId = null, initialScenarioConte
     if (typeof initialScenarioContent.scenario === 'string') {
       scenarioContent = initialScenarioContent.scenario;
     }
+    if (typeof initialScenarioContent.title === 'string') {
+      presetTitle = initialScenarioContent.title.trim().slice(0, 80);
+    }
   } else if (initialScenarioContent != null) {
     scenarioContent = String(initialScenarioContent);
   }
-  let initialTitle = 'New chat';
+  let initialTitle = presetTitle || 'New chat';
   const isEnvironment = !!c.is_environment;
   const isOpenScene = scenarioId === 'open';
   const charIds = Array.isArray(characterIds) && characterIds.length ? characterIds : [characterId];
@@ -1557,6 +1622,13 @@ function exportData({ type = 'all', id = null } = {}) {
     return result;
   }
 
+  if ((type === 'soloScenes' || type === 'solo-scenes') && id) {
+    const s = getSoloScene(id);
+    if (!s) throw new Error(`Solo scene ${id} not found`);
+    result.soloScene = s;
+    return result;
+  }
+
   if ((type === 'personas' || type === 'personalities') && id) {
     const p = getPersona(id);
     if (!p) throw new Error(`Persona ${id} not found`);
@@ -1575,6 +1647,10 @@ function exportData({ type = 'all', id = null } = {}) {
 
   if (type === 'scenarios' || type === 'all') {
     result.scenarios = getScenarios();
+  }
+
+  if (type === 'soloScenes' || type === 'solo-scenes' || type === 'all') {
+    result.soloScenes = getSoloScenes();
   }
 
   if (type === 'personas' || type === 'personalities' || type === 'all') {
@@ -1614,7 +1690,7 @@ function importData(raw) {
 
   snapshotBeforeDestructive();
 
-  const counts = { characters: 0, scenarios: 0, personas: 0, variables: 0, poses: 0 };
+  const counts = { characters: 0, scenarios: 0, soloScenes: 0, personas: 0, variables: 0, poses: 0 };
 
   let data = raw;
   if (data.spec === 'chara_card_v2' && data.data) {
@@ -1798,6 +1874,39 @@ function importData(raw) {
           if (v && typeof v === 'object') counts.variables += Object.keys(v).length;
         }
       }
+    }
+
+    // 2b. Process saved solo scenes
+    let soloScenesToImport = [];
+    if (Array.isArray(data.soloScenes)) {
+      soloScenesToImport = data.soloScenes;
+    } else if (data.soloScene && typeof data.soloScene === 'object') {
+      soloScenesToImport = [data.soloScene];
+    } else if (Array.isArray(data['solo-scenes'])) {
+      soloScenesToImport = data['solo-scenes'];
+    }
+
+    for (const item of soloScenesToImport) {
+      if (!item || typeof item !== 'object') continue;
+      const content = String(item.content || item.scenario || '').trim();
+      if (!content) continue;
+      const title = String(item.title || '').trim().slice(0, 120);
+      let soloId = (item.id && typeof item.id === 'string') ? item.id.trim() : null;
+      let existingSolo = soloId ? getSoloScene(soloId) : null;
+      if (!existingSolo && title) {
+        existingSolo = db.prepare('SELECT * FROM solo_scenes WHERE LOWER(title) = LOWER(?)').get(title);
+        if (existingSolo) soloId = existingSolo.id;
+      }
+      const now = Date.now();
+      if (existingSolo) {
+        db.prepare('UPDATE solo_scenes SET title = ?, content = ?, updated_at = ? WHERE id = ?')
+          .run(title, content, now, soloId);
+      } else {
+        if (!soloId) soloId = 'solo-' + uid();
+        db.prepare('INSERT INTO solo_scenes (id, title, content, created_at, updated_at) VALUES (?,?,?,?,?)')
+          .run(soloId, title, content, now, now);
+      }
+      counts.soloScenes++;
     }
 
     // 3. Process personas / personalities
@@ -2054,7 +2163,7 @@ function restoreTablesFromSnapshot(snapPath) {
     throw new Error('Checkpoint file not found: ' + snapPath);
   }
   snapshotBeforeDestructive();
-  const tables = ['characters', 'poses', 'scenarios', 'personalities', 'presets', 'chats', 'settings'];
+  const tables = ['characters', 'poses', 'scenarios', 'solo_scenes', 'personalities', 'presets', 'chats', 'settings'];
   try {
     db.exec(`ATTACH DATABASE '${snapPath.replace(/'/g, "''")}' AS snap`);
     /* Restore per column NAME (not INSERT SELECT *): the checkpoint may have
@@ -2228,10 +2337,11 @@ module.exports = {
     const chars = getCharacters();
     const env = getEnvironmentCharacter();
     if (env) chars.push(env);
-    return { characters: chars, personalities: getPersonalities(), settings: getSettings(), presets: getPresets(), scenarios: getScenarios() };
+    return { characters: chars, personalities: getPersonalities(), settings: getSettings(), presets: getPresets(), scenarios: getScenarios(), soloScenes: getSoloScenes() };
   },
   getCharacters, getCharacter, getEnvironmentCharacter, createCharacter, updateCharacter, deleteCharacter,
   getScenarios, getScenario, createScenario, updateScenario, deleteScenario, isCharacterAllowedForScenario,
+  getSoloScenes, getSoloScene, createSoloScene, updateSoloScene, deleteSoloScene,
   createChat, getChat, deleteChat, renameChat, snapshotBeforeDestructive,
   getTree, saveTree, treeTip, pathNodes, addNode, addReply, editNode, deleteNode, switchNode, poseBefore, poseAtTip, activeChildId, insertOocNode,
   getPersonalities, getPersona, createPersona, updatePersona, deletePersona,

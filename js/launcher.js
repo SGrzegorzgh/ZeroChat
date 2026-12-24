@@ -1,9 +1,9 @@
 import {
-  openModal, toast, icon, esc, trunc,
+  openModal, toast, icon, esc, trunc, confirmDialog,
 } from './core.js';
 import {
   state, ui, saveUi, regularCharacters, environmentCharacter, createChat, api,
-  scenarioRequiredVars, scenarioMissingVars,
+  scenarioRequiredVars, scenarioMissingVars, saveSoloScene, removeSoloScene,
 } from './api.js';
 import { avatarHtml } from './render.js';
 import { plainExcerpt } from './markdown.js';
@@ -23,6 +23,7 @@ export function openLauncher(opts = {}) {
   if (document.querySelector('.modal-backdrop.open .launcher-modal')) return;
   const multiEnabled = state.settings.multiCharEnabled !== false;
   const initialMode = opts.mode === 'solo' ? 'solo' : (opts.mode === 'group' && multiEnabled) ? 'group' : 'character';
+  const initialSolo = opts.soloSceneId ? (state.soloScenes || []).find((x) => x.id === opts.soloSceneId) : null;
   const st = {
     tab: initialMode,
     step: 'choose',               // character flow: choose | opening | vars
@@ -32,7 +33,10 @@ export function openLauncher(opts = {}) {
     choice: 'open',               // open | signature | ai | scenario:<id>
     aiOpening: null,
     aiLoading: false,
-    soloText: '',
+    soloText: initialSolo ? initialSolo.content : '',
+    soloTitle: initialSolo ? (initialSolo.title || '') : '',
+    soloSceneId: initialSolo ? initialSolo.id : null,
+    soloSaveOnStart: true,
     groupSelected: new Set(opts.characterIds || []),
     groupQuery: '',
     groupChoice: 'open',          // open | ai
@@ -198,6 +202,29 @@ export function openLauncher(opts = {}) {
       };
 
       /* ---- solo tab ---- */
+      const deriveSoloTitle = (text) => {
+        const t = String(text || '')
+          .replace(/\{\{[^}]*\}\}/g, '')
+          .replace(/[*_`#>-]/g, ' ')
+          .replace(/\s+/g, ' ')
+          .trim();
+        if (!t) return 'Untitled solo scene';
+        return t.length > 48 ? t.slice(0, 47).trimEnd() + '…' : t;
+      };
+      const savedSoloHtml = () => {
+        const list = state.soloScenes || [];
+        if (!list.length) return `<div class="opening-empty">No saved solo scenes yet. Save one to reuse this environment anytime.</div>`;
+        return `<div class="saved-solo-list">${list.map((sc) => {
+          const active = st.soloSceneId === sc.id;
+          return `<div class="saved-scene-card${active ? ' selected' : ''}">
+            <button type="button" class="saved-scene-main" data-ln="load-solo" data-id="${esc(sc.id)}">
+              <span class="saved-scene-title">${esc(sc.title || deriveSoloTitle(sc.content))}</span>
+              <span class="saved-scene-preview">${esc(plainExcerpt(sc.content, 100))}</span>
+            </button>
+            <button type="button" class="saved-scene-del" data-ln="delete-solo" data-id="${esc(sc.id)}" title="Delete saved scene" aria-label="Delete ${esc(sc.title || 'saved scene')}">${icon('trash')}</button>
+          </div>`;
+        }).join('')}</div>`;
+      };
       const soloHtml = () => `
         <div class="solo-launcher-head">
           <div class="solo-launcher-icon">${icon('env')}</div>
@@ -207,8 +234,12 @@ export function openLauncher(opts = {}) {
           </div>
         </div>
         <div class="field">
+          <label for="ln-solo-title">Scene title <span class="optional">Optional — we can name it for you</span></label>
+          <input id="ln-solo-title" type="text" maxlength="120" data-ln-solo-title placeholder="e.g. Stormbound Lighthouse" value="${esc(st.soloTitle)}" autocomplete="off">
+        </div>
+        <div class="field">
           <label for="ln-solo-text">Describe the environment <span class="req">*</span></label>
-          <textarea id="ln-solo-text" rows="7" data-ln-solo placeholder="e.g. *A rain-soaked neon alley at midnight. Water drips from rusted fire escapes, and a distant train rumbles beneath the street…*">${esc(st.soloText)}</textarea>
+          <textarea id="ln-solo-text" rows="6" data-ln-solo placeholder="e.g. *A rain-soaked neon alley at midnight. Water drips from rusted fire escapes, and a distant train rumbles beneath the street…*">${esc(st.soloText)}</textarea>
           <p class="field-hint">Only the place and atmosphere are described. Later, while typing a directive in the chat, you can attach saved characters for your solo character to meet.</p>
         </div>
         <div class="idea-row">
@@ -220,10 +251,18 @@ export function openLauncher(opts = {}) {
             ['Quiet archive', '*A vast candlelit archive after closing time. Endless shelves rise into shadow, and somewhere a page turns by itself.*'],
           ].map(([label, text]) => `<button type="button" class="idea-chip" data-ln="solo-idea" data-text="${esc(text)}">${esc(label)}</button>`).join('')}
         </div>
+        <div class="opening-section saved-solo-section">
+          <div class="opening-section-title">
+            <span>Saved solo scenes${(state.soloScenes || []).length ? ` · ${state.soloScenes.length}` : ''}</span>
+            <button type="button" class="btn btn-ghost btn-xs" data-ln="new-solo-scene">${icon('plus')} New blank</button>
+          </div>
+          ${savedSoloHtml()}
+        </div>
         <div class="launcher-foot">
-          <span class="launcher-note">${personasNote()}</span>
+          <label class="check-line solo-save-check"><input type="checkbox" data-ln-solo-save ${st.soloSaveOnStart ? 'checked' : ''}> <span>Save to library when starting</span></label>
           <span class="spacer"></span>
           <button type="button" class="btn btn-ghost" data-ln="cancel">Cancel</button>
+          <button type="button" class="btn btn-ghost" data-ln="save-solo" ${st.loading ? 'disabled' : ''}>${icon('check')} ${st.soloSceneId ? 'Update scene' : 'Save scene'}</button>
           <button type="button" class="btn btn-primary" data-ln="start-solo" ${st.loading ? 'disabled' : ''}>${st.loading ? `<span class="spinner"></span> Starting…` : `${icon('play')} Begin solo scene`}</button>
         </div>`;
 
@@ -375,16 +414,44 @@ export function openLauncher(opts = {}) {
         st.aiLoading = false; render();
       };
 
-      const startSolo = async () => {
+      const syncSoloFields = () => {
         const ta = el.querySelector('#ln-solo-text');
-        const text = (ta ? ta.value : st.soloText).trim();
-        if (!text) { toast('Describe the environment first', 'warn'); ta?.focus(); return; }
-        st.soloText = text;
+        const titleEl = el.querySelector('#ln-solo-title');
+        if (ta) st.soloText = ta.value;
+        if (titleEl) st.soloTitle = titleEl.value;
+        return (ta ? ta.value : st.soloText).trim();
+      };
+      const saveSoloDraft = async (silent = false) => {
+        const text = syncSoloFields();
+        if (!text) { if (!silent) toast('Describe the environment first', 'warn'); return null; }
+        const hadId = st.soloSceneId;
+        const title = st.soloTitle.trim() || deriveSoloTitle(text);
+        try {
+          const saved = await saveSoloScene(hadId, { title, content: text });
+          st.soloSceneId = saved.id;
+          st.soloTitle = saved.title || title;
+          st.soloText = saved.content || text;
+          if (!silent) { toast(hadId ? 'Solo scene updated' : 'Solo scene saved', 'success'); render(); }
+          return saved;
+        } catch (e) {
+          if (!silent) toast(e.message || 'Could not save solo scene', 'error');
+          return null;
+        }
+      };
+      const startSolo = async () => {
+        const text = syncSoloFields();
+        if (!text) { toast('Describe the environment first', 'warn'); el.querySelector('#ln-solo-text')?.focus(); return; }
         const env = environmentCharacter();
         if (!env) { toast('Solo environment is not ready — reload the page', 'error'); return; }
         st.loading = true; render();
         try {
-          const chat = await createChat({ characterId: env.id, initialScenarioContent: { scenario: text } });
+          let title = st.soloTitle.trim();
+          if (st.soloSaveOnStart) {
+            const saved = await saveSoloDraft(true);
+            if (saved) title = saved.title || title;
+          }
+          if (!title) title = deriveSoloTitle(text);
+          const chat = await createChat({ characterId: env.id, initialScenarioContent: { scenario: text, title } });
           openCreatedChat(chat, close);
         } catch (e) { st.loading = false; render(); toast(e.message, 'error'); }
       };
@@ -451,7 +518,7 @@ export function openLauncher(opts = {}) {
       };
 
       /* ---- events ---- */
-      el.addEventListener('click', (e) => {
+      el.addEventListener('click', async (e) => {
         const actionEl = e.target.closest('[data-ln]');
         if (!actionEl) return;
         const act = actionEl.dataset.ln;
@@ -479,6 +546,38 @@ export function openLauncher(opts = {}) {
           st.soloText = actionEl.dataset.text || '';
           render();
           setTimeout(() => el.querySelector('#ln-solo-text')?.focus(), 40);
+        } else if (act === 'load-solo') {
+          const sc = (state.soloScenes || []).find((x) => x.id === actionEl.dataset.id);
+          if (sc) {
+            st.soloSceneId = sc.id;
+            st.soloTitle = sc.title || '';
+            st.soloText = sc.content || '';
+            render();
+            setTimeout(() => el.querySelector('#ln-solo-text')?.focus(), 40);
+          }
+        } else if (act === 'delete-solo') {
+          const sc = (state.soloScenes || []).find((x) => x.id === actionEl.dataset.id);
+          if (!sc) return;
+          const ok = await confirmDialog({
+            title: `Delete saved scene?`,
+            message: `“${sc.title || deriveSoloTitle(sc.content)}” will be removed from your solo scene library. Existing chats are not affected.`,
+            confirmText: 'Delete scene', danger: true,
+          });
+          if (!ok) return;
+          try {
+            await removeSoloScene(sc.id);
+            if (st.soloSceneId === sc.id) { st.soloSceneId = null; }
+            toast('Saved solo scene deleted', 'success');
+            render();
+          } catch (err) { toast(err.message, 'error'); }
+        } else if (act === 'new-solo-scene') {
+          st.soloSceneId = null;
+          st.soloTitle = '';
+          st.soloText = '';
+          render();
+          setTimeout(() => el.querySelector('#ln-solo-text')?.focus(), 40);
+        } else if (act === 'save-solo') {
+          saveSoloDraft(false);
         } else if (act === 'start-solo') {
           startSolo();
         } else if (act === 'toggle-group') {
@@ -516,10 +615,17 @@ export function openLauncher(opts = {}) {
           if (next) { next.focus(); try { next.setSelectionRange(pos, pos); } catch {} }
         } else if (t.matches('[data-ln-solo]')) {
           st.soloText = t.value;
+        } else if (t.matches('[data-ln-solo-title]')) {
+          st.soloTitle = t.value;
         } else if (t.matches('[data-ln-var]')) {
           st.vars[t.dataset.lnVar] = t.value;
           st.varsError = '';
         }
+      });
+
+      el.addEventListener('change', (e) => {
+        const t = e.target;
+        if (t.matches('[data-ln-solo-save]')) st.soloSaveOnStart = t.checked;
       });
 
       el.addEventListener('keydown', (e) => {

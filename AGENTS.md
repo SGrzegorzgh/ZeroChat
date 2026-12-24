@@ -77,12 +77,14 @@ Instructions, architecture guide, and operational conventions for AI agents and 
   - Dynamic Pose Director Agent (`runPoseAgent`) using Jev (a fast, low-cost decision model via OpenRouter Decisions API or custom OpenAI-compatible provider) to select matching character poses.
   - Built-in AI Build Agent: `runAgentChat` tool-calling loop, `agentToolDefs`/`runAgentTool` tool set, `buildAgentSystem` live-context system prompt, and `/api/agent/*` routes.
   - Chat rename endpoint (`POST /api/chats/:id/rename`).
+  - Saved solo scenes endpoints (`GET/POST /api/solo-scenes`, `GET/PUT/DELETE /api/solo-scenes/:id`, export route).
 - **`db.js`**:
   - `DatabaseSync` initialization, WAL configuration, and graceful checkpointing on shutdown.
   - Database snapshot backup engine: automated backups to `backups/` on startup and prior to destructive actions.
   - Chat tree data structures, tree path algorithms (`pathNodes`, `treeTip`, `poseOnPath`, `activeChildId`).
   - Universal Export/Import engine (`exportData`, `importData`) supporting JSON card backups.
   - Hidden built-in environment character (`env-solo`) anchoring character-less solo environment chats; excluded from rosters/exports.
+  - Additive `solo_scenes` table storing reusable environment-only scenes; included in full exports/imports and database snapshots.
   - `is_environment` additive column + compatibility with older databases/missing columns.
   - Agent conversation log (`agent_messages` table + `getAgentMessages`/`addAgentMessage`/`clearAgentMessages`).
   - Idempotent database seeder (`seedIfEmpty`) providing demo characters and conversations without collision.

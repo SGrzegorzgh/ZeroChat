@@ -3544,6 +3544,14 @@ function parseOpeningGeneration(text, characters) {
       return send(res, 404, { error: e.message });
     }
   }
+  if ((m = p.match(/^\/api\/solo-scenes\/([\w-]+)\/export$/)) && req.method === 'GET') {
+    try {
+      const data = db.exportData({ type: 'soloScenes', id: m[1] });
+      return send(res, 200, data);
+    } catch (e) {
+      return send(res, 404, { error: e.message });
+    }
+  }
   if ((m = p.match(/^\/api\/personalities\/([\w-]+)\/export$/)) && req.method === 'GET') {
     try {
       const data = db.exportData({ type: 'personas', id: m[1] });
@@ -3601,6 +3609,32 @@ function parseOpeningGeneration(text, characters) {
   }
   if ((m = p.match(/^\/api\/scenarios\/([\w-]+)$/)) && req.method === 'DELETE') {
     return send(res, 200, db.deleteScenario(m[1]));
+  }
+
+  /* Saved solo scenes — reusable environment-only openings. */
+  if (req.method === 'GET' && p === '/api/solo-scenes') {
+    return send(res, 200, { soloScenes: db.getSoloScenes() });
+  }
+  if (req.method === 'POST' && p === '/api/solo-scenes') {
+    try {
+      const sc = db.createSoloScene({ title: body.title || '', content: body.content || '' });
+      return send(res, 201, sc);
+    } catch (e) { return send(res, 400, { error: e.message }); }
+  }
+  if ((m = p.match(/^\/api\/solo-scenes\/([\w-]+)$/))) {
+    if (req.method === 'GET') {
+      const sc = db.getSoloScene(m[1]);
+      if (!sc) return send(res, 404, { error: 'Solo scene not found' });
+      return send(res, 200, sc);
+    }
+    if (req.method === 'PUT') {
+      try {
+        const sc = db.updateSoloScene(m[1], body);
+        if (!sc) return send(res, 404, { error: 'Solo scene not found' });
+        return send(res, 200, sc);
+      } catch (e) { return send(res, 400, { error: e.message }); }
+    }
+    if (req.method === 'DELETE') return send(res, 200, db.deleteSoloScene(m[1]));
   }
 
   if ((m = p.match(/^\/api\/characters\/([\w-]+)$/))) {

@@ -448,6 +448,7 @@ function dataTabHtml() {
       <div class="data-stats">
         <div class="data-stat"><strong>${chars}</strong><span>characters</span></div>
         <div class="data-stat"><strong>${state.scenarios.length}</strong><span>scenarios</span></div>
+        <div class="data-stat"><strong>${(state.soloScenes || []).length}</strong><span>solo scenes</span></div>
         <div class="data-stat"><strong>${state.personalities.length}</strong><span>personas</span></div>
         <div class="data-stat"><strong>${chats}</strong><span>conversations</span></div>
         <div class="data-stat"><strong>${state.presets.length}</strong><span>presets</span></div>
@@ -457,7 +458,7 @@ function dataTabHtml() {
       <section class="settings-card data-card">
         <div class="data-card-icon">${icon('download')}</div>
         <h3>Export complete backup</h3>
-        <p>Download one JSON file with every character, scenario, persona, variable and preset. Chats stay in the local database.</p>
+        <p>Download one JSON file with every character, scenario, saved solo scene, persona, variable and preset. Chats stay in the local database.</p>
         <button type="button" class="btn btn-primary" data-action="export-all-data">${icon('download')} Export backup</button>
       </section>
       <section class="settings-card data-card">

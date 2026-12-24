@@ -5,7 +5,7 @@ import {
 import {
   state, regularCharacters, environmentCharacter, allChats, chatPreview, chatMessageCount,
   activePersona, activePreset, effectiveAi, providerLabel, emit,
-  deleteChat, removeScenario, removePersona, updateSettings, saveScenario,
+  deleteChat, removeScenario, removePersona, removeSoloScene, updateSettings, saveScenario,
 } from './api.js';
 import { avatarHtml, personaAvatar, emptyState, exportEntity } from './render.js';
 import { openCharacterEditor, openScenarioEditor, openPersonaEditor } from './editors.js';
@@ -169,7 +169,7 @@ export function renderHomeView(root) {
       <div class="solo-banner-text">
         <div class="section-kicker">No character required</div>
         <h3>Solo environment chats</h3>
-        <p>Describe a place and explore it alone. Only the environment is narrated — and you can attach saved characters to a directive whenever you want to meet someone.</p>
+        <p>Describe a place and explore it alone. Only the environment is narrated — and you can attach saved characters to a directive whenever you want to meet someone.${(state.soloScenes || []).length ? ` <strong>${state.soloScenes.length} saved scene${state.soloScenes.length === 1 ? '' : 's'}</strong> ready to reuse.` : ''}</p>
       </div>
       <button class="btn btn-soft" data-action="new-solo">${icon('arrowRight')} Enter an environment</button>
     </section>` : ''}
@@ -290,6 +290,33 @@ function scenarioCardsHtml(query = '') {
   }).join('');
 }
 
+function soloSceneCardsHtml() {
+  const scenes = state.soloScenes || [];
+  if (!scenes.length) {
+    return `<div class="empty-inline solo-empty">No saved solo scenes yet. Write one in the Solo environment launcher and it will stay here for reuse.</div>`;
+  }
+  return `<div class="solo-scene-grid">${scenes.map((sc) => {
+    const title = sc.title || plainExcerpt(sc.content, 48) || 'Untitled solo scene';
+    return `<article class="entity-card solo-scene-card">
+      <div class="scenario-card-head">
+        <span class="scenario-icon solo-icon">${icon('env')}</span>
+        <div class="scenario-head-text">
+          <h3 class="entity-card-title">${esc(title)}</h3>
+          <p class="entity-sub">Environment only · saved ${esc(timeAgo(sc.updatedAt))}</p>
+        </div>
+      </div>
+      <p class="entity-desc scenario-excerpt">${esc(plainExcerpt(sc.content, 210))}</p>
+      <div class="card-actions">
+        <button class="btn btn-primary btn-sm" data-action="solo-play" data-id="${esc(sc.id)}">${icon('play')} Play solo</button>
+        <button class="btn btn-ghost btn-sm" data-action="solo-edit" data-id="${esc(sc.id)}">${icon('pencil')} Edit</button>
+        <span class="spacer"></span>
+        <button class="icon-btn" data-action="solo-export" data-id="${esc(sc.id)}" title="Export solo scene" aria-label="Export ${esc(title)}">${icon('download')}</button>
+        <button class="icon-btn danger-hover" data-action="solo-delete" data-id="${esc(sc.id)}" title="Delete solo scene" aria-label="Delete ${esc(title)}">${icon('trash')}</button>
+      </div>
+    </article>`;
+  }).join('')}</div>`;
+}
+
 export function renderScenariosView(root) {
   root.innerHTML = `<div class="view library-view" data-view="scenarios">
     <header class="view-head">
@@ -301,6 +328,7 @@ export function renderScenariosView(root) {
       <div class="view-actions">
         <button class="btn btn-ghost" data-action="open-import">${icon('upload')} Import</button>
         <button class="btn btn-ghost" data-action="export-all-scenarios">${icon('download')} Export all</button>
+        <button class="btn btn-ghost" data-action="new-solo-scene">${icon('env')} New solo scene</button>
         <button class="btn btn-primary" data-action="new-scenario">${icon('plus')} New scenario</button>
       </div>
     </header>
@@ -309,6 +337,16 @@ export function renderScenariosView(root) {
       <span class="muted-count">${(state.scenarios || []).length} scenario${(state.scenarios || []).length === 1 ? '' : 's'}</span>
     </div>
     <div class="entity-grid" id="scen-grid">${scenarioCardsHtml(scenQuery)}</div>
+    <section class="section-block solo-library-section">
+      <div class="section-head">
+        <div>
+          <div class="section-kicker">No character required</div>
+          <h2>Saved solo scenes</h2>
+        </div>
+        <span class="muted-count">${(state.soloScenes || []).length} scene${(state.soloScenes || []).length === 1 ? '' : 's'}</span>
+      </div>
+      ${soloSceneCardsHtml()}
+    </section>
   </div>`;
 }
 
@@ -470,6 +508,27 @@ on('click', 'delete-chat', async (el, e) => {
   if (!ok) return;
   try { await deleteChat(id); toast('Conversation deleted', 'success'); emit('state-changed'); emit('refresh-view'); }
   catch (err) { toast(err.message, 'error'); }
+});
+
+on('click', 'new-solo-scene', () => openLauncher({ mode: 'solo' }));
+on('click', 'solo-play', (el) => openLauncher({ mode: 'solo', soloSceneId: el.dataset.id }));
+on('click', 'solo-edit', (el) => openLauncher({ mode: 'solo', soloSceneId: el.dataset.id }));
+on('click', 'solo-export', (el) => {
+  const sc = (state.soloScenes || []).find((x) => x.id === el.dataset.id);
+  if (sc) handleExport('soloScenes', sc.id, `solo-scene-${slug(sc.title || 'scene')}.json`);
+});
+on('click', 'solo-delete', async (el) => {
+  const sc = (state.soloScenes || []).find((x) => x.id === el.dataset.id);
+  if (!sc) return;
+  const title = sc.title || plainExcerpt(sc.content, 48) || 'this solo scene';
+  const ok = await confirmDialog({
+    title: 'Delete saved solo scene?',
+    message: `“${title}” will be removed from your saved solo scenes library. Existing chats are not affected.`,
+    confirmText: 'Delete scene', danger: true,
+  });
+  if (!ok) return;
+  try { await removeSoloScene(sc.id); toast('Saved solo scene deleted', 'success'); emit('state-changed'); emit('refresh-view'); }
+  catch (e) { toast(e.message, 'error'); }
 });
 
 on('click', 'export-all-characters', () => handleExport('characters', null, 'zerochat-characters.json'));

@@ -31,6 +31,7 @@ export const state = {
   presets: [],
   settings: {},
   scenarios: [],
+  soloScenes: [],
   defaultPrompt: '',
 };
 export const poseCache = new Map();
@@ -113,6 +114,7 @@ export async function bootstrap() {
   state.presets = data.presets || [];
   state.settings = data.settings || {};
   state.scenarios = data.scenarios || [];
+  state.soloScenes = data.soloScenes || [];
   state.defaultPrompt = prompt.prompt || '';
   poseCache.clear();
   applyChatVars();
@@ -357,6 +359,25 @@ export async function saveScenario(id, body) {
 export async function removeScenario(id) {
   await api('/scenarios/' + id, { method: 'DELETE' });
   state.scenarios = state.scenarios.filter((s) => s.id !== id);
+  emit('state-changed');
+}
+
+export async function saveSoloScene(id, body) {
+  const saved = id
+    ? await api('/solo-scenes/' + id, { method: 'PUT', body })
+    : await api('/solo-scenes', { method: 'POST', body });
+  if (id) {
+    const i = state.soloScenes.findIndex((s) => s.id === id);
+    if (i !== -1) state.soloScenes[i] = saved; else state.soloScenes.unshift(saved);
+  } else {
+    state.soloScenes.unshift(saved);
+  }
+  emit('state-changed');
+  return saved;
+}
+export async function removeSoloScene(id) {
+  await api('/solo-scenes/' + id, { method: 'DELETE' });
+  state.soloScenes = state.soloScenes.filter((s) => s.id !== id);
   emit('state-changed');
 }
 export async function savePersona(id, body) {
