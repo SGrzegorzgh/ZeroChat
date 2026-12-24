@@ -104,7 +104,7 @@ Instructions, architecture guide, and operational conventions for AI agents and 
   - Right-side sheets for Character (profile/signature scene/variables/poses), Scenario (write/variables/preview), Persona and Preset.
   - Automatic center-cropped square thumbs + scaled full images via canvas (`core.processImageFile`).
 - **`js/settings.js`**:
-  - Settings tabs for AI Connection, AI Presets, Appearance & Visuals (dark/light theme + accents + poses/background), Features & Chats, Backup & Data.
+  - Settings tabs for AI Connection, AI Presets, Appearance & Visuals (dark/light theme + poses/background), Features & Chats, Backup & Data.
 - **`js/agent.js`**:
   - Build Agent drawer: streamed replies, tool cards, image results, attachments, revert/delete/regenerate, resizable width.
 

@@ -266,17 +266,12 @@ function appearanceTabHtml() {
   const opPct = Math.round((Number.isFinite(+s.bgOpacity) ? +s.bgOpacity : 0.35) * 100);
   const blur = Number.isFinite(+s.bgBlur) ? +s.bgBlur : 0;
   const dim = Math.round((Number.isFinite(+s.actionDim) ? +s.actionDim : 0.72) * 100);
-  const accents = [['ember', '#f2b35f'], ['violet', '#a78bfa'], ['teal', '#5eead4'], ['rose', '#fb7185']];
   return `<div class="settings-stack">
     <section class="settings-card">
       <div class="card-head"><h3>Interface theme</h3><p>Personal preference saved to this browser only.</p></div>
       <div class="theme-choice-row">
         <button type="button" class="theme-choice${ui.theme !== 'light' ? ' selected' : ''}" data-theme-choice="dark"><span class="theme-swatch swatch-dark"></span><span>Dark</span>${ui.theme !== 'light' ? icon('check') : ''}</button>
         <button type="button" class="theme-choice${ui.theme === 'light' ? ' selected' : ''}" data-theme-choice="light"><span class="theme-swatch swatch-light"></span><span>Light</span>${ui.theme === 'light' ? icon('check') : ''}</button>
-      </div>
-      <div class="field">
-        <label>Accent colour</label>
-        <div class="accent-row">${accents.map(([id, color]) => `<button type="button" class="accent-dot${ui.accent === id ? ' selected' : ''}" data-accent-choice="${id}" style="--dot:${color}" title="${id}" aria-label="${id} accent"></button>`).join('')}</div>
       </div>
     </section>
 
@@ -317,11 +312,6 @@ function initAppearanceTab(root) {
   root.querySelectorAll('[data-theme-choice]').forEach((btn) => btn.addEventListener('click', () => {
     ui.theme = btn.dataset.themeChoice; saveUi(); applyTheme(); applyChatVars();
     toast(`Theme: ${ui.theme}`, 'success');
-    emit('refresh-view');
-  }));
-  root.querySelectorAll('[data-accent-choice]').forEach((btn) => btn.addEventListener('click', () => {
-    ui.accent = btn.dataset.accentChoice; saveUi(); applyTheme();
-    toast(`Accent: ${ui.accent}`, 'success');
     emit('refresh-view');
   }));
   const pct = (id, labelId, suffix = '%') => {
