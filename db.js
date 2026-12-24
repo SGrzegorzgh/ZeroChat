@@ -935,8 +935,10 @@ function createChatInternal(characterId, scenarioId = null, initialScenarioConte
   }
   let initialTitle = 'New chat';
   const isEnvironment = !!c.is_environment;
+  const isOpenScene = scenarioId === 'open';
   const charIds = Array.isArray(characterIds) && characterIds.length ? characterIds : [characterId];
-  if (charIds.length > 1) {
+  const isMultiChat = charIds.length > 1;
+  if (isMultiChat) {
     const names = charIds.map((cid) => {
       const cr = characterRow(cid);
       return cr ? cr.name : cid;
@@ -946,7 +948,7 @@ function createChatInternal(characterId, scenarioId = null, initialScenarioConte
   if (scenarioId === 'signature' && !isEnvironment) {
     scenarioContent = c.scenario || '*They look at you, waiting for you to speak first.*';
     initialTitle = `${c.name} — Signature`;
-  } else if (scenarioId && !scenarioContent && !isEnvironment) {
+  } else if (scenarioId && !scenarioContent && !isEnvironment && !isOpenScene) {
     sc = getScenario(scenarioId);
     if (sc) {
       if (!isCharacterAllowedForScenario(sc, characterId)) {
@@ -956,13 +958,20 @@ function createChatInternal(characterId, scenarioId = null, initialScenarioConte
       initialTitle = sc.title || initialTitle;
     }
   }
-  if (!scenarioContent && c.scenario && !isEnvironment) {
+  if (!scenarioContent && c.scenario && !isEnvironment && !isOpenScene && !isMultiChat) {
     scenarioContent = c.scenario;
   }
   if (!scenarioContent) {
-    scenarioContent = isEnvironment
-      ? '*A quiet, empty place surrounds you. Nothing stirs yet — only the environment waits for you to act.*'
-      : '*They look at you, waiting for you to speak first.*';
+    if (isEnvironment) {
+      scenarioContent = '*A quiet, empty place surrounds you. Nothing stirs yet — only the environment waits for you to act.*';
+    } else if (isOpenScene && isMultiChat) {
+      const names = charIds.map((cid) => characterRow(cid)?.name).filter(Boolean);
+      scenarioContent = `*An open scene begins with ${names.join(' and ')}, gathered together with you — nothing is scripted yet.*`;
+    } else if (isOpenScene) {
+      scenarioContent = '*An open scene begins. The stage is yours — say or do anything to set it in motion.*';
+    } else {
+      scenarioContent = '*They look at you, waiting for you to speak first.*';
+    }
   }
   const id = uid();
   const t = Date.now();
