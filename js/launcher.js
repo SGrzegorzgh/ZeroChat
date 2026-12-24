@@ -1,0 +1,537 @@
+import {
+  openModal, toast, icon, esc, trunc,
+} from './core.js';
+import {
+  state, ui, saveUi, regularCharacters, environmentCharacter, createChat, api,
+  scenarioRequiredVars, scenarioMissingVars,
+} from './api.js';
+import { avatarHtml } from './render.js';
+import { plainExcerpt } from './markdown.js';
+
+function openCreatedChat(chat, close) {
+  ui.activeCharacterId = chat.characterId;
+  ui.activeChatIds[chat.characterId] = chat.id;
+  for (const cid of chat.characterIds || []) ui.activeChatIds[cid] = chat.id;
+  saveUi();
+  close();
+  const target = '#/chat/' + encodeURIComponent(chat.id);
+  if (location.hash === target) window.dispatchEvent(new HashChangeEvent('hashchange'));
+  else location.hash = target;
+}
+
+export function openLauncher(opts = {}) {
+  if (document.querySelector('.modal-backdrop.open .launcher-modal')) return;
+  const multiEnabled = state.settings.multiCharEnabled !== false;
+  const initialMode = opts.mode === 'solo' ? 'solo' : (opts.mode === 'group' && multiEnabled) ? 'group' : 'character';
+  const st = {
+    tab: initialMode,
+    step: 'choose',               // character flow: choose | opening | vars
+    charId: opts.characterId || null,
+    charQuery: '',
+    scenarioId: opts.scenarioId || null,
+    choice: 'open',               // open | signature | ai | scenario:<id>
+    aiOpening: null,
+    aiLoading: false,
+    soloText: '',
+    groupSelected: new Set(opts.characterIds || []),
+    groupQuery: '',
+    groupChoice: 'open',          // open | ai
+    groupOpening: null,
+    groupLoading: false,
+    loading: false,
+    varsScenarioId: null,
+    varsCharId: null,
+    vars: {},
+    varsError: '',
+  };
+  if (st.charId && st.scenarioId) {
+    st.choice = 'scenario:' + st.scenarioId;
+    st.step = 'opening';
+  } else if (st.charId) {
+    const c = state.characters.find((x) => x.id === st.charId);
+    st.choice = c?.scenario?.trim() ? 'signature' : 'open';
+    st.step = 'opening';
+  }
+
+  const body = `<div class="launcher" id="launcher-root"></div>`;
+  openModal({
+    title: 'Start a new story',
+    subtitle: 'Choose how you want to enter the scene.',
+    body, size: 'xl', className: 'launcher-modal',
+    onMount({ el, close }) {
+      const root = el.querySelector('#launcher-root');
+
+      const personasNote = () => {
+        const p = state.personalities.find((x) => x.id === state.settings.activePersonalityId) || state.personalities[0];
+        return p ? `Playing as <strong>${esc(p.name)}</strong>` : '';
+      };
+
+      /* ---- character step: choose ---- */
+      const charPickerHtml = () => {
+        const q = st.charQuery.trim().toLowerCase();
+        let chars = regularCharacters();
+        if (q) chars = chars.filter((c) => [c.name, c.description, c.note].join(' ').toLowerCase().includes(q));
+        if (!chars.length) {
+          return `<div class="launcher-empty">${icon('masks')}<h3>${q ? 'No characters match' : 'No characters yet'}</h3><p>${q ? 'Try another search.' : 'Create a character first, or start in a solo environment.'}</p>${!q ? `<button class="btn btn-primary btn-sm" data-ln="go-new-char">${icon('plus')} New character</button>` : ''}</div>`;
+        }
+        return `<div class="launcher-char-grid">${chars.map((c) => `
+          <button type="button" class="launcher-char-card" data-ln="pick-char" data-id="${esc(c.id)}">
+            ${avatarHtml(c, { size: 'lg' })}
+            <span class="launcher-char-info">
+              <span class="launcher-char-name">${esc(c.name)}</span>
+              <span class="launcher-char-desc">${esc(trunc(c.description || 'No description yet', 92))}</span>
+              <span class="launcher-char-meta">${c.scenario ? `${icon('book')} Signature scene` : ''}${c.posesEnabled ? ` ${icon('image')} Poses` : ''}</span>
+            </span>
+            <span class="launcher-char-go">${icon('arrowRight')}</span>
+          </button>`).join('')}</div>`;
+      };
+
+      /* ---- character step: opening ---- */
+      const openingHtml = () => {
+        const c = state.characters.find((x) => x.id === st.charId);
+        if (!c) return '';
+        const vars = [];
+        const selectedScenId = st.choice.startsWith('scenario:') ? st.choice.slice(9) : null;
+        const sig = (c.scenario || '').trim();
+        const scenarios = state.scenarios || [];
+        const choiceCard = (key, iconName, title, desc, bodyText, extra = '') => {
+          const active = st.choice === key;
+          return `<button type="button" class="opening-card${active ? ' selected' : ''}" data-ln="pick-choice" data-choice="${esc(key)}">
+            <span class="opening-radio">${active ? icon('check') : ''}</span>
+            <span class="opening-icon">${icon(iconName)}</span>
+            <span class="opening-main">
+              <span class="opening-title">${esc(title)}</span>
+              <span class="opening-desc">${esc(desc)}</span>
+              ${bodyText ? `<span class="opening-excerpt">${esc(plainExcerpt(bodyText, 210))}</span>` : ''}
+              ${extra}
+            </span>
+          </button>`;
+        };
+        const sigCard = sig ? choiceCard('signature', 'book', 'Signature scene', 'This character’s exclusive opening scene.', sig) : '';
+        const openCard = choiceCard('open', 'sparkles', 'Open scene', 'Begin with a blank page and let the first message set the tone.');
+        const aiBody = st.aiOpening
+          ? `<span class="opening-excerpt">${esc(plainExcerpt(st.aiOpening.scenario, 210))}</span>${(st.aiOpening.messages || []).length ? `<span class="opening-mini-note">${icon('chats')} ${(st.aiOpening.messages || []).length} opening beat${(st.aiOpening.messages || []).length === 1 ? '' : 's'} will be added</span>` : ''}`
+          : '';
+        const aiCard = `<div class="opening-card ai-card${st.choice === 'ai' ? ' selected' : ''}">
+          <button type="button" class="opening-card-hit" data-ln="pick-choice" data-choice="ai" aria-label="Use AI generated opening"></button>
+          <span class="opening-radio">${st.choice === 'ai' ? icon('check') : ''}</span>
+          <span class="opening-icon">${icon('sparkles')}</span>
+          <span class="opening-main">
+            <span class="opening-title">AI-generated opening</span>
+            <span class="opening-desc">Let the agent write a fresh opening scene and first reply tailored to ${esc(c.name)} and your preset.</span>
+            ${aiBody}
+          </span>
+          <span class="opening-ai-actions">
+            <button type="button" class="btn btn-soft btn-sm" data-ln="gen-char-opening" ${st.aiLoading ? 'disabled' : ''}>${st.aiLoading ? `<span class="spinner"></span> Writing…` : icon(st.aiOpening ? 'rotate' : 'sparkles') + ' ' + (st.aiOpening ? 'Regenerate' : 'Draft opening')}</button>
+          </span>
+        </div>`;
+        const scenCards = scenarios.length ? scenarios.map((s) => {
+          const key = 'scenario:' + s.id;
+          const active = st.choice === key;
+          const missing = scenarioMissingVars(s, c.id).length;
+          const req = scenarioRequiredVars(s.content);
+          return `<button type="button" class="opening-card${active ? ' selected' : ''}" data-ln="pick-choice" data-choice="${esc(key)}">
+            <span class="opening-radio">${active ? icon('check') : ''}</span>
+            <span class="opening-icon">${icon('clapper')}</span>
+            <span class="opening-main">
+              <span class="opening-title">${esc(s.title)} ${req.length ? `<span class="tag tag-soft">${req.length} var${req.length === 1 ? '' : 's'}</span>` : ''}${missing ? `<span class="tag tag-warn">${missing} missing</span>` : ''}</span>
+              <span class="opening-desc">${esc(s.description || 'Reusable scenario')}</span>
+              <span class="opening-excerpt">${esc(plainExcerpt(s.content, 190))}</span>
+            </span>
+          </button>`;
+        }).join('') : `<div class="opening-empty">No saved scenarios yet. Create one from the Scenarios library to reuse it here.</div>`;
+
+        return `<div class="launcher-selected-bar">
+            <div class="selected-char">
+              ${avatarHtml(c, { size: 'md' })}
+              <div><div class="selected-name">${esc(c.name)}</div><div class="selected-sub">${esc(trunc(c.description, 90))}</div></div>
+            </div>
+            <button type="button" class="btn btn-ghost btn-sm" data-ln="change-char">${icon('arrowLeft')} Change character</button>
+          </div>
+          <div class="opening-section">
+            <div class="opening-section-title">Choose an opening</div>
+            ${openCard}
+            ${sigCard}
+            ${aiCard}
+          </div>
+          <div class="opening-section">
+            <div class="opening-section-title">Or start from a scenario</div>
+            <div class="opening-scenarios">${scenCards}</div>
+          </div>
+          <div class="launcher-foot">
+            <span class="launcher-note">${personasNote()}</span>
+            <span class="spacer"></span>
+            <button type="button" class="btn btn-ghost" data-ln="cancel">Cancel</button>
+            <button type="button" class="btn btn-primary" data-ln="start-char" ${st.loading ? 'disabled' : ''}>${st.loading ? `<span class="spinner"></span> Starting…` : `${icon('play')} Start chat`}</button>
+          </div>`;
+      };
+
+      /* ---- character step: missing variables ---- */
+      const varsHtml = () => {
+        const c = state.characters.find((x) => x.id === st.varsCharId);
+        const s = state.scenarios.find((x) => x.id === st.varsScenarioId);
+        if (!c || !s) return '';
+        const tags = scenarioRequiredVars(s.content);
+        return `<div class="launcher-selected-bar">
+            <div class="selected-char">${avatarHtml(c, { size: 'md' })}<div><div class="selected-name">${esc(c.name)}</div><div class="selected-sub">${esc(s.title)}</div></div></div>
+            <button type="button" class="btn btn-ghost btn-sm" data-ln="vars-back">${icon('arrowLeft')} Back to opening</button>
+          </div>
+          <div class="vars-step">
+            <div class="opening-section-title">Configure scenario variables</div>
+            <p class="field-hint">These values are substituted into <code>{{tag}}</code> placeholders in the opening scene for ${esc(c.name)}.</p>
+            ${tags.map((tag) => {
+              const val = st.vars[tag] ?? '';
+              return `<div class="var-row">
+                <code class="var-tag">{{${esc(tag)}}}</code>
+                <span class="var-eq">=</span>
+                <input type="text" data-ln-var="${esc(tag)}" value="${esc(val)}" placeholder="Value for ${esc(c.name)}…" autocomplete="off">
+              </div>`;
+            }).join('')}
+            ${st.varsError ? `<div class="form-error">${icon('alert')} ${esc(st.varsError)}</div>` : ''}
+          </div>
+          <div class="launcher-foot">
+            <span class="launcher-note">${personasNote()}</span>
+            <span class="spacer"></span>
+            <button type="button" class="btn btn-ghost" data-ln="cancel">Cancel</button>
+            <button type="button" class="btn btn-primary" data-ln="vars-start">${icon('check')} Save values &amp; start</button>
+          </div>`;
+      };
+
+      /* ---- solo tab ---- */
+      const soloHtml = () => `
+        <div class="solo-launcher-head">
+          <div class="solo-launcher-icon">${icon('env')}</div>
+          <div>
+            <h3>Enter a world of your own</h3>
+            <p>No character is assigned to this chat. You are on your own and the AI narrates only the environment — sights, sounds, weather and consequences of your actions.</p>
+          </div>
+        </div>
+        <div class="field">
+          <label for="ln-solo-text">Describe the environment <span class="req">*</span></label>
+          <textarea id="ln-solo-text" rows="7" data-ln-solo placeholder="e.g. *A rain-soaked neon alley at midnight. Water drips from rusted fire escapes, and a distant train rumbles beneath the street…*">${esc(st.soloText)}</textarea>
+          <p class="field-hint">Only the place and atmosphere are described. Later, while typing a directive in the chat, you can attach saved characters for your solo character to meet.</p>
+        </div>
+        <div class="idea-row">
+          <span class="idea-label">Need a spark?</span>
+          ${[
+            ['Abandoned lighthouse', '*A storm-battered lighthouse on a cliff, its lamp long dark, waves hammering the rocks below while the door creaks open behind you.*'],
+            ['Neon alley', '*A rain-soaked neon alley at midnight. Holograms flicker against wet brick, and a low hum vibrates through the pavement.*'],
+            ['Overgrown station', '*An abandoned train station reclaimed by vines and wildflowers. Sunlight pours through broken glass onto a single ticking clock.*'],
+            ['Quiet archive', '*A vast candlelit archive after closing time. Endless shelves rise into shadow, and somewhere a page turns by itself.*'],
+          ].map(([label, text]) => `<button type="button" class="idea-chip" data-ln="solo-idea" data-text="${esc(text)}">${esc(label)}</button>`).join('')}
+        </div>
+        <div class="launcher-foot">
+          <span class="launcher-note">${personasNote()}</span>
+          <span class="spacer"></span>
+          <button type="button" class="btn btn-ghost" data-ln="cancel">Cancel</button>
+          <button type="button" class="btn btn-primary" data-ln="start-solo" ${st.loading ? 'disabled' : ''}>${st.loading ? `<span class="spinner"></span> Starting…` : `${icon('play')} Begin solo scene`}</button>
+        </div>`;
+
+      /* ---- group tab ---- */
+      const groupHtml = () => {
+        if (!multiEnabled) {
+          return `<div class="launcher-empty">${icon('users')}<h3>Group chats are turned off</h3><p>Enable multi-character conversations in Settings → Features to start a shared scene.</p><button type="button" class="btn btn-ghost btn-sm" data-ln="cancel">Close</button></div>`;
+        }
+        const q = st.groupQuery.trim().toLowerCase();
+        let chars = regularCharacters();
+        if (q) chars = chars.filter((c) => [c.name, c.description].join(' ').toLowerCase().includes(q));
+        const count = st.groupSelected.size;
+        const maxRounds = Math.max(1, Number(state.settings.multiCharMaxRounds) || 2);
+        const selected = [...st.groupSelected].map((id) => state.characters.find((c) => c.id === id)).filter(Boolean);
+        const aiPreview = st.groupOpening
+          ? `<div class="opening-excerpt">${esc(plainExcerpt(st.groupOpening.scenario, 240))}</div>${(st.groupOpening.messages || []).length ? `<div class="opening-mini-note">${icon('chats')} ${(st.groupOpening.messages || []).length} opening beat${(st.groupOpening.messages || []).length === 1 ? '' : 's'}</div>` : ''}`
+          : '';
+        return `<div class="group-layout">
+          <div class="group-pick">
+            <div class="opening-section-title">Choose 2 or more characters <span class="muted-count">${count} selected</span></div>
+            <label class="search-field" for="ln-group-search">${icon('search')}<input id="ln-group-search" type="search" placeholder="Search characters…" value="${esc(st.groupQuery)}" data-ln-group-search autocomplete="off"></label>
+            <div class="launcher-char-grid compact">${chars.length ? chars.map((c) => {
+              const on = st.groupSelected.has(c.id);
+              return `<button type="button" class="launcher-char-card compact${on ? ' selected' : ''}" data-ln="toggle-group" data-id="${esc(c.id)}">
+                ${avatarHtml(c, { size: 'md' })}
+                <span class="launcher-char-info"><span class="launcher-char-name">${esc(c.name)}</span><span class="launcher-char-desc">${esc(trunc(c.description || '', 64))}</span></span>
+                <span class="pick-check">${on ? icon('check') : ''}</span>
+              </button>`;
+            }).join('') : `<div class="opening-empty">No characters found.</div>`}</div>
+          </div>
+          <div class="group-opening">
+            <div class="opening-section-title">Opening scene</div>
+            ${selected.length ? `<div class="selected-chips">${selected.map((c) => `<span class="selected-chip">${avatarHtml(c, { size: 'xs' })} ${esc(c.name)}</span>`).join('')}</div>` : `<div class="opening-empty">Pick at least two characters to see opening options.</div>`}
+            <button type="button" class="opening-card${st.groupChoice === 'open' ? ' selected' : ''}" data-ln="group-choice" data-choice="open">
+              <span class="opening-radio">${st.groupChoice === 'open' ? icon('check') : ''}</span>
+              <span class="opening-icon">${icon('sparkles')}</span>
+              <span class="opening-main"><span class="opening-title">Open scene</span><span class="opening-desc">A shared scene with no pre-set script — everyone meets naturally.</span></span>
+            </button>
+            <div class="opening-card ai-card${st.groupChoice === 'ai' ? ' selected' : ''}">
+              <button type="button" class="opening-card-hit" data-ln="group-choice" data-choice="ai" aria-label="Use AI generated group opening"></button>
+              <span class="opening-radio">${st.groupChoice === 'ai' ? icon('check') : ''}</span>
+              <span class="opening-icon">${icon('sparkles')}</span>
+              <span class="opening-main"><span class="opening-title">AI-generated group opening</span><span class="opening-desc">The agent writes a shared opening bringing all ${selected.length || 'selected'} characters together, with opening beats.</span>${aiPreview}</span>
+              <span class="opening-ai-actions"><button type="button" class="btn btn-soft btn-sm" data-ln="gen-group-opening" ${st.groupLoading || count < 2 ? 'disabled' : ''}>${st.groupLoading ? `<span class="spinner"></span> Writing…` : icon(st.groupOpening ? 'rotate' : 'sparkles') + ' ' + (st.groupOpening ? 'Regenerate' : 'Draft opening')}</button></span>
+            </div>
+            <p class="field-hint">Max ${maxRounds} character beat${maxRounds === 1 ? '' : 's'} per turn. In shared scenes each beat is saved as its own branchable message.</p>
+          </div>
+        </div>
+        <div class="launcher-foot">
+          <span class="launcher-note">${personasNote()}</span>
+          <span class="spacer"></span>
+          <button type="button" class="btn btn-ghost" data-ln="cancel">Cancel</button>
+          <button type="button" class="btn btn-primary" data-ln="start-group" ${st.loading || count < 2 ? 'disabled' : ''}>${st.loading ? `<span class="spinner"></span> Starting…` : `${icon('play')} Start group scene`}</button>
+        </div>`;
+      };
+
+      const render = () => {
+        const tabs = [
+          { id: 'character', label: 'Character', icon: 'masks' },
+          { id: 'solo', label: 'Solo environment', icon: 'env' },
+          ...(multiEnabled ? [{ id: 'group', label: 'Group scene', icon: 'users' }] : []),
+        ];
+        let main = '';
+        if (st.tab === 'character') {
+          if (st.step === 'vars') main = varsHtml();
+          else if (st.step === 'opening') main = openingHtml();
+          else main = `<div class="launcher-pick-head">
+              <label class="search-field" for="ln-char-search">${icon('search')}<input id="ln-char-search" type="search" placeholder="Search characters by name or description…" value="${esc(st.charQuery)}" data-ln-char-search autocomplete="off"></label>
+              <span class="muted-count">${regularCharacters().length} character${regularCharacters().length === 1 ? '' : 's'}</span>
+            </div>
+            <div id="ln-char-grid">${charPickerHtml()}</div>`;
+        } else if (st.tab === 'solo') main = soloHtml();
+        else main = groupHtml();
+
+        root.innerHTML = `<div class="launcher-tabs" role="tablist">
+            ${tabs.map((t) => `<button type="button" class="launcher-tab${st.tab === t.id ? ' active' : ''}" role="tab" aria-selected="${st.tab === t.id}" data-ln="tab" data-tab="${t.id}">${icon(t.icon)} <span>${esc(t.label)}</span></button>`).join('')}
+          </div>
+          <div class="launcher-body">${main}</div>`;
+      };
+
+      /* ---- helpers ---- */
+      const selectChar = (id) => {
+        const c = state.characters.find((x) => x.id === id);
+        if (!c) return;
+        st.charId = id;
+        st.aiOpening = null;
+        st.choice = c.scenario?.trim() ? 'signature' : 'open';
+        if (st.scenarioId) {
+          const sc = state.scenarios.find((s) => s.id === st.scenarioId);
+          if (sc) st.choice = 'scenario:' + sc.id;
+        }
+        st.scenarioId = null;
+        st.step = 'opening';
+        render();
+      };
+
+      const startCharacter = async () => {
+        const c = state.characters.find((x) => x.id === st.charId);
+        if (!c) return;
+        const choice = st.choice;
+        if (choice === 'ai' && !st.aiOpening) {
+          await generateCharOpening();
+          if (!st.aiOpening) return;
+        }
+        let scenario = null;
+        if (choice.startsWith('scenario:')) {
+          scenario = state.scenarios.find((s) => s.id === choice.slice(9));
+          if (!scenario) { toast('Scenario not found', 'error'); return; }
+          const missing = scenarioMissingVars(scenario, c.id);
+          if (missing.length) {
+            st.step = 'vars';
+            st.varsScenarioId = scenario.id;
+            st.varsCharId = c.id;
+            const existing = scenario.characterVariables?.[c.id] || {};
+            st.vars = {};
+            for (const tag of scenarioRequiredVars(scenario.content)) st.vars[tag] = String(existing[tag] ?? '');
+            st.varsError = '';
+            render();
+            return;
+          }
+        }
+        st.loading = true;
+        render();
+        try {
+          const payload = { characterId: c.id };
+          if (choice === 'signature') payload.scenarioId = 'signature';
+          else if (choice === 'ai') payload.initialScenarioContent = st.aiOpening;
+          else if (scenario) payload.scenarioId = scenario.id;
+          else payload.scenarioId = 'open';
+          const chat = await createChat(payload);
+          openCreatedChat(chat, close);
+        } catch (e) {
+          st.loading = false; render(); toast(e.message, 'error');
+        }
+      };
+
+      const generateCharOpening = async () => {
+        const c = state.characters.find((x) => x.id === st.charId);
+        if (!c || st.aiLoading) return;
+        st.aiLoading = true; st.choice = 'ai'; render();
+        try {
+          const r = await api('/agent/generate-scenario', { method: 'POST', body: { characterId: c.id } });
+          st.aiOpening = {
+            scenario: typeof r.scenario === 'string' ? r.scenario : '',
+            messages: Array.isArray(r.messages) ? r.messages : [],
+          };
+          toast('Opening drafted', 'success');
+        } catch (e) { toast(e.message || 'Could not draft an opening', 'error'); }
+        st.aiLoading = false; render();
+      };
+
+      const startSolo = async () => {
+        const ta = el.querySelector('#ln-solo-text');
+        const text = (ta ? ta.value : st.soloText).trim();
+        if (!text) { toast('Describe the environment first', 'warn'); ta?.focus(); return; }
+        st.soloText = text;
+        const env = environmentCharacter();
+        if (!env) { toast('Solo environment is not ready — reload the page', 'error'); return; }
+        st.loading = true; render();
+        try {
+          const chat = await createChat({ characterId: env.id, initialScenarioContent: { scenario: text } });
+          openCreatedChat(chat, close);
+        } catch (e) { st.loading = false; render(); toast(e.message, 'error'); }
+      };
+
+      const startGroup = async () => {
+        const ids = [...st.groupSelected];
+        if (ids.length < 2) { toast('Select at least two characters', 'warn'); return; }
+        if (st.groupChoice === 'ai' && !st.groupOpening) {
+          await generateGroupOpening();
+          if (!st.groupOpening) return;
+        }
+        const first = state.characters.find((c) => c.id === ids[0]);
+        if (!first) return;
+        st.loading = true; render();
+        try {
+          const payload = { characterId: first.id, characterIds: ids };
+          if (st.groupChoice === 'ai' && st.groupOpening) payload.initialScenarioContent = st.groupOpening;
+          else payload.scenarioId = 'open';
+          const chat = await createChat(payload);
+          openCreatedChat(chat, close);
+        } catch (e) { st.loading = false; render(); toast(e.message, 'error'); }
+      };
+
+      const generateGroupOpening = async () => {
+        const ids = [...st.groupSelected];
+        if (ids.length < 2 || st.groupLoading) return;
+        st.groupLoading = true; st.groupChoice = 'ai'; render();
+        try {
+          const r = await api('/agent/generate-group-scenario', { method: 'POST', body: { characterIds: ids } });
+          st.groupOpening = {
+            scenario: typeof r.scenario === 'string' ? r.scenario : '',
+            messages: Array.isArray(r.messages) ? r.messages : [],
+          };
+          toast('Group opening drafted', 'success');
+        } catch (e) { toast(e.message || 'Could not draft the opening', 'error'); }
+        st.groupLoading = false; render();
+      };
+
+      const saveVarsAndStart = async () => {
+        const s = state.scenarios.find((x) => x.id === st.varsScenarioId);
+        const c = state.characters.find((x) => x.id === st.varsCharId);
+        if (!s || !c) return;
+        const tags = scenarioRequiredVars(s.content);
+        const missing = tags.filter((t) => !String(st.vars[t] ?? '').trim());
+        if (missing.length) {
+          st.varsError = `Still missing: ${missing.map((t) => `{{${t}}}`).join(', ')}`;
+          render();
+          return;
+        }
+        try {
+          const cv = JSON.parse(JSON.stringify(s.characterVariables || {}));
+          cv[c.id] = { ...(cv[c.id] || {}) };
+          for (const t of tags) cv[c.id][t] = String(st.vars[t]).trim();
+          const saved = await api('/scenarios/' + s.id, { method: 'PUT', body: { characterVariables: cv } });
+          const idx = state.scenarios.findIndex((x) => x.id === s.id);
+          if (idx !== -1) state.scenarios[idx] = saved;
+          st.step = 'opening';
+          st.choice = 'scenario:' + s.id;
+          st.loading = true;
+          render();
+          const chat = await createChat({ characterId: c.id, scenarioId: s.id });
+          openCreatedChat(chat, close);
+        } catch (e) { st.loading = false; render(); toast(e.message, 'error'); }
+      };
+
+      /* ---- events ---- */
+      el.addEventListener('click', (e) => {
+        const actionEl = e.target.closest('[data-ln]');
+        if (!actionEl) return;
+        const act = actionEl.dataset.ln;
+        if (act === 'tab') {
+          st.tab = actionEl.dataset.tab;
+          st.step = st.tab === 'character' && st.charId ? 'opening' : 'choose';
+          render();
+        } else if (act === 'pick-char') {
+          selectChar(actionEl.dataset.id);
+        } else if (act === 'change-char') {
+          st.charId = null; st.step = 'choose'; st.aiOpening = null; st.choice = 'open'; render();
+        } else if (act === 'pick-choice') {
+          st.choice = actionEl.dataset.choice;
+          render();
+        } else if (act === 'gen-char-opening') {
+          e.stopPropagation();
+          generateCharOpening();
+        } else if (act === 'start-char') {
+          startCharacter();
+        } else if (act === 'vars-back') {
+          st.step = 'opening'; st.varsError = ''; render();
+        } else if (act === 'vars-start') {
+          saveVarsAndStart();
+        } else if (act === 'solo-idea') {
+          st.soloText = actionEl.dataset.text || '';
+          render();
+          setTimeout(() => el.querySelector('#ln-solo-text')?.focus(), 40);
+        } else if (act === 'start-solo') {
+          startSolo();
+        } else if (act === 'toggle-group') {
+          const id = actionEl.dataset.id;
+          if (st.groupSelected.has(id)) st.groupSelected.delete(id); else st.groupSelected.add(id);
+          st.groupOpening = null;
+          render();
+        } else if (act === 'group-choice') {
+          st.groupChoice = actionEl.dataset.choice; render();
+        } else if (act === 'gen-group-opening') {
+          e.stopPropagation(); generateGroupOpening();
+        } else if (act === 'start-group') {
+          startGroup();
+        } else if (act === 'go-new-char') {
+          close();
+          import('./editors.js').then((m) => m.openCharacterEditor(null));
+        } else if (act === 'cancel') {
+          close();
+        }
+      });
+
+      el.addEventListener('input', (e) => {
+        const t = e.target;
+        if (t.matches('[data-ln-char-search]')) {
+          st.charQuery = t.value;
+          const grid = el.querySelector('#ln-char-grid');
+          if (grid) grid.innerHTML = charPickerHtml();
+        } else if (t.matches('[data-ln-group-search]')) {
+          st.groupQuery = t.value;
+          // Re-render only the grid to keep focus in search.
+          const grid = el.querySelector('.group-pick .launcher-char-grid');
+          const pos = t.selectionStart;
+          render();
+          const next = el.querySelector('[data-ln-group-search]');
+          if (next) { next.focus(); try { next.setSelectionRange(pos, pos); } catch {} }
+        } else if (t.matches('[data-ln-solo]')) {
+          st.soloText = t.value;
+        } else if (t.matches('[data-ln-var]')) {
+          st.vars[t.dataset.lnVar] = t.value;
+          st.varsError = '';
+        }
+      });
+
+      el.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+          if (st.tab === 'character' && st.step === 'opening') { e.preventDefault(); startCharacter(); }
+          else if (st.tab === 'solo') { e.preventDefault(); startSolo(); }
+          else if (st.tab === 'group') { e.preventDefault(); startGroup(); }
+        }
+      });
+
+      render();
+      setTimeout(() => root.querySelector('#ln-char-search, #ln-solo-text, #ln-group-search')?.focus(), 80);
+    },
+  });
+}
