@@ -27,6 +27,16 @@ const TOOL_LABELS = {
   update_scenario: 'Update scenario',
   set_scenario_character_variables: 'Set scenario variables',
   delete_scenario: 'Delete scenario',
+  list_solo_scenes: 'List saved solo scenes',
+  get_solo_scene: 'Read saved solo scene',
+  create_solo_scene: 'Create saved solo scene',
+  update_solo_scene: 'Update saved solo scene',
+  delete_solo_scene: 'Delete saved solo scene',
+  start_solo_chat: 'Start solo chat',
+  list_chats: 'List conversations',
+  create_chat: 'Create chat',
+  rename_chat: 'Rename chat',
+  delete_chat: 'Delete chat',
   list_personas: 'List personas',
   create_persona: 'Create persona',
   update_persona: 'Update persona',
@@ -36,13 +46,22 @@ const TOOL_LABELS = {
   apply_image: 'Apply image',
   list_presets: 'List presets',
   get_preset: 'Read preset',
+  create_preset: 'Create preset',
+  update_preset: 'Update preset',
+  delete_preset: 'Delete preset',
+  set_active_preset: 'Activate preset',
+  list_poses: 'List poses',
+  create_pose: 'Create pose',
+  update_pose: 'Update pose',
+  set_default_pose: 'Set default pose',
+  delete_pose: 'Delete pose',
 };
 
 const SUGGESTIONS = [
   'Help me create a full character set with a scenario and poses.',
-  'Create a new character and generate a portrait for her.',
-  'Turn the image I attach into my character’s avatar.',
-  'What characters and scenarios do I have?',
+  'Create a saved solo scene for an abandoned lighthouse in a storm.',
+  'Start a chat with my character and rename it.',
+  'What solo scenes, chats and characters do I have?',
 ];
 
 function el(sel) { return document.querySelector(sel); }

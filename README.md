@@ -24,7 +24,7 @@ ZeroChat is a single lightweight web application for roleplaying with AI charact
 ### Built-in AI Build Agent (side drawer)
 A pocket product manager that sees your whole site and can *actually do the work*:
 - **Full-set workflow** — proposes a character → waits for approval → creates it → iterates with you → drafts the scenario as plain prose → splits it into a scaffold + `{{variables}}` and shows the table → creates everything and wires the values. Every step needs your OK.
-- **Runs everything with tools** — character/scenario/persona/preset CRUD, variable merging, live site overview. It never invents ids and never mutates without approval.
+- **Runs everything with tools** — character, scenario, saved solo scene, persona, preset, pose and conversation management; start single/group/solo chats; read any branch tree; variable merging; live site overview. It never invents ids and never mutates without approval.
 - **Images end-to-end** — generate portraits and pose images (`generate_image`), edit them with instructions ("make it evening, warmer light") via `edit_image`, attach your own reference images with the paperclip and have the Agent apply them as portrait or poses (`apply_image`), or build a whole multi-pose character including art. Images show as cards in the drawer; oversized tool payloads degrade gracefully instead of corrupting model context.
 - **Its own model, if you want** — point the Agent at a separate provider/model (a fast, cheap one for tool calls), configurable per-field in Settings, while images can use their own generation/edit models.
 - **Markdown tool cards** — every action appears as an expandable card with shortcuts ("Open chat", "Poses", "Edit scenario").

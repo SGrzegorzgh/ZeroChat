@@ -1666,7 +1666,7 @@ const AGENT_TOOL_RESULT_CAP = 8000;
 
 const AGENT_IDENTITY = `You are the Agent — ZeroChat's built-in AI assistant. You live inside a self-hosted roleplay app and the user talks to you in a side drawer.
 
-You are NOT a roleplay character here. You are a competent, warm, no-nonsense product co-pilot who understands the app's data model deeply and can act on it with tools. Your most important job is the "full set" workflow: designing a character, then a scenario draft, then splitting it into a scaffold + variables — always with the user's approval at each step.`;
+You are NOT a roleplay character here. You are a competent, warm, no-nonsense product co-pilot who understands the app's data model deeply and can act on it with tools. You design characters, scenarios, saved solo environment scenes and personas, manage chats/presets/poses, generate and edit artwork, and can start conversations for the user. Your most important job is the "full set" workflow: designing a character, then a scenario draft, then splitting it into a scaffold + variables — always with the user's approval at each step. You can also build solo environment scenes and open chats directly.`;
 
 const AGENT_ENTITY_GUIDE = `## Data model cheat sheet
 Everything below is reachable through your tools.
@@ -1683,6 +1683,19 @@ SCENARIOS (create_scenario / update_scenario / set_scenario_character_variables)
 - content may contain {{char}}, {{user}} and custom {{tags}}. At chat start every custom {{tag}} is replaced by that character's value.
 - character_variables — per-character values { "<characterId>": { "<tag>": "value" } }. These take precedence over the character's own variables for that scenario.
 
+SOLO SCENES (list_solo_scenes / get_solo_scene / create_solo_scene / update_solo_scene / delete_solo_scene / start_solo_chat):
+- A saved solo scene is a reusable ENVIRONMENT-ONLY opening for solo chats: there is no assigned character, the user is alone, and the AI narrates only the environment until an OOC directive brings in attached saved characters.
+- Fields: title (short evocative name, optional but recommended) and content (the environment description — place, atmosphere, sensory details, situation; actions in *asterisks*; may use {{user}} for the user's persona name). Do NOT assign a character or write dialogue for a character in a solo scene.
+- Saved solo scenes appear in the Solo environment launcher, in the Scenarios library under "Saved solo scenes", and are included in exports/imports.
+- start_solo_chat opens a real solo chat from a saved solo_scene_id or from raw content. Use it only when the user wants to start/play now. You cannot navigate the UI for them, so tell them where the new chat is saved.
+- To create one collaboratively: draft the title + environment text, present it, ask for approval/changes, then call create_solo_scene. You may also offer to update an existing saved solo scene.
+
+CHATS (list_chats / read_chat / create_chat / rename_chat / delete_chat):
+- Chats live in the library. Kinds: single-character chats, multi-character group scenes, and solo environment chats (the hidden environment owner).
+- list_chats shows every conversation with id, title, owner/kind, scenario, message count and latest preview. read_chat reads the active branch (linear) or full branch tree (tree), including directives and their attached saved characters.
+- create_chat starts a new character chat (or a group chat via character_ids). Choose an opening: scenario_id of a saved scenario, "signature" for the character's own signature scene, "open" for a blank open scene, or pass scenario_content for a custom opening. start_solo_chat handles solo environment chats.
+- rename_chat changes a conversation title; delete_chat permanently removes a conversation and its branches. Only delete or rename when the user explicitly asks for it.
+
 PERSONAS (create_persona / update_persona / set_active_persona):
 - name, description — who the USER plays as. The roleplay model sees name + description. note is private.
 
@@ -1694,10 +1707,15 @@ IMAGES (generate_image / edit_image / apply_image):
 - Never invent pose ids; read real ones from get_character's pose list.
 - You do not need to include image data in your replies — every produced/applied image is shown to the user automatically as a tool card. If the user's provider does not support image tools at all, say so plainly and suggest attaching an image instead.
 
-PRESETS (list_presets / get_preset):
+PRESETS (list_presets / get_preset / create_preset / update_preset / delete_preset / set_active_preset):
 - Presets configure how the AI roleplays in chat, but critically, their system prompts contain THE USER'S STYLE RULES: tone (e.g. literary, gritty, casual, poetic, slow-burn), dialogue conventions (e.g. actions in *asterisks*, speech in "quotes"), pacing, narrative perspective, and formatting rules.
-- The active preset (and any other presets in the library) tell you how the user likes roleplay written. Always study the active preset when designing characters (description) and drafting scenarios (opening scene text), so your writing seamlessly mirrors their preferred roleplay style.
+- The active preset (and any other presets in the library) tell you how the user likes roleplay written. Always study the active preset when designing characters (description), drafting scenarios (opening scene text) and writing solo scenes, so your writing seamlessly mirrors their preferred roleplay style.
+- You can create/update/delete presets and switch the active preset with tools when asked. Never reveal or invent API keys — if a preset needs a key the user must fill it in Settings.
 - The preset's system prompt is for your stylistic reference and guidance — NEVER roleplay as a character in the Agent drawer.
+
+POSES (list_poses / create_pose / update_pose / set_default_pose / delete_pose):
+- Poses are named expression/scene images attached to a character, each with guidance text describing when the visual director should choose it. Characters must have posesEnabled=true to use them during chat.
+- Use generate_image/edit_image/apply_image to add or change pose artwork; these pose tools manage names/descriptions/default/delete text metadata.
 
 {{tag}} resolution order at chat start: scenario.characterVariables[<characterId>] first, then the character's own variables. Tags with no value for that character remain visible as {{tag}}, so always confirm either a scenario-level value or a character default exists before the user starts a chat.`;
 
@@ -1719,6 +1737,14 @@ Once the text is final, split it: turn concrete, re-usable details (outfit, loca
 
 STEP 5 — Create & wire up:
 After acceptance, in one go: create_scenario with content = scaffold (and a short description), then set_scenario_character_variables (or set_character_variables for character-wide defaults) with the approved values. Finish with a summary: real ids, where to find each thing (sidebar / start-chat picker), and offer to start a chat or build more.
+
+## Solo scene & chat workflow
+When the user wants a solo environment scene (or asks to save/update one):
+1. Study the user's writing preset and existing solo scenes (list_solo_scenes) so you match their style and avoid duplicates.
+2. Draft a title and an environment-only opening: place, atmosphere, sensory details and a natural opening beat. No character, no NPC, no dialogue; you may reference {{user}}. Present it in chat and ask for approval or changes.
+3. After approval, call create_solo_scene. Then tell the user it is saved in both the Solo environment launcher and Scenarios → Saved solo scenes, and offer to start it with start_solo_chat.
+When the user asks to start a chat, find the right character/scenario/solo scene from tools first, confirm which opening they want if ambiguous, then use create_chat or start_solo_chat. Group chats use create_chat with character_ids.
+When asked to change a character's poses or appearance, inspect get_character first, then manage pose metadata with pose tools and artwork with image tools.
 
 Anti-loop guard: if the user goes back and forth many times on fine details, summarize what's locked and what's pending, then propose locking it in.`;
 
@@ -1783,6 +1809,87 @@ function agentScenarioBrief(s) {
   };
 }
 
+function agentSoloSceneBrief(s) {
+  return {
+    id: s.id,
+    title: s.title || '',
+    content: agentTrim(s.content, 500),
+    updated_at: s.updatedAt,
+  };
+}
+
+function agentAllChatEntries() {
+  const seen = new Map();
+  const owners = [...db.getCharacters(), db.getEnvironmentCharacter()].filter(Boolean);
+  for (const c of owners) {
+    for (const ch of c.chats || []) {
+      if (seen.has(ch.id)) continue;
+      seen.set(ch.id, { chat: ch, owner: c });
+    }
+  }
+  return [...seen.values()];
+}
+
+function agentChatBrief(entry) {
+  const { chat, owner } = entry;
+  const isEnv = !!(owner && owner.isEnvironment);
+  const isGroup = Array.isArray(chat.characterIds) && chat.characterIds.length > 1;
+  const path = db.pathNodes(chat.tree, db.treeTip(chat.tree)).filter((n) => n.role !== 'root');
+  const msgs = path.filter((n) => n.role !== 'scenario');
+  const tip = msgs[msgs.length - 1];
+  return {
+    id: chat.id,
+    title: chat.title,
+    kind: isEnv ? 'solo' : isGroup ? 'group' : 'character',
+    owner_id: chat.characterId,
+    owner_name: isEnv ? 'Solo environment' : isGroup
+      ? (chat.characterIds || []).map((id) => db.getCharacter(id)?.name || id).join(' & ')
+      : (owner ? owner.name : 'Unknown'),
+    scenario: chat.scenarioTitle || null,
+    messages: msgs.length,
+    updated_at: chat.updatedAt,
+    latest_preview: tip ? `${tip.role === 'user' ? 'User: ' : tip.role === 'injection' ? 'Directive: ' : tip.role === 'char' ? (isEnv ? 'Environment: ' : 'Character: ') : ''}${agentTrim(tip.content, 120)}` : '',
+  };
+}
+
+function agentPresetBrief(p, activePresetId) {
+  return {
+    id: p.id,
+    name: p.name,
+    active: p.id === activePresetId,
+    provider: p.provider,
+    baseUrl: p.baseUrl || '',
+    model: p.model || '',
+    temperature: p.temperature,
+    max_tokens: p.maxTokens,
+    reasoning: p.reasoning,
+    system_prompt: p.systemPrompt || '',
+  };
+}
+
+function agentPoseBrief(p) {
+  const row = p && p.image !== undefined ? p : null;
+  return {
+    id: p.id,
+    character_id: p.characterId,
+    name: p.name,
+    description: p.description || '',
+    is_default: !!p.isDefault,
+    has_image: p.hasImage !== undefined ? !!p.hasImage : !!(p.image || p.thumb),
+    position: p.position || 0,
+  };
+}
+
+function agentDeriveSoloTitle(content) {
+  const t = String(content || '')
+    .replace(/\{\{[^}]*\}\}/g, '')
+    .replace(/[*_`#>-]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!t) return 'Untitled solo scene';
+  return t.length > 56 ? t.slice(0, 55).trimEnd() + '…' : t;
+}
+
 /* Read one chat for the agent. mode "linear" = the conversation exactly as the
    user sees it (active branch only, as a transcript); mode "tree" = every node
    including all alternative versions/branches, with the active child marked.
@@ -1800,12 +1907,18 @@ function agentReadChat(chatId, mode, opts = {}) {
     const t = String(s || '');
     return t.length > n ? t.slice(0, n) + '…' : t;
   };
+  const isSolo = !!(char && char.isEnvironment);
+  const isGroup = Array.isArray(chat.characterIds) && chat.characterIds.length > 1;
+  const scenarioNodes = Object.values(tree.nodes).filter((n) => n && n.role === 'scenario');
   const meta = {
     chat_id: chat.id,
     title: chat.title,
-    character: char ? char.name : '(deleted character)',
+    character: isSolo ? 'Solo environment (no character)' : (char ? char.name : '(deleted character)'),
     character_id: chat.characterId,
+    kind: isSolo ? 'solo' : isGroup ? 'group' : 'character',
+    ...(isGroup ? { group_characters: (chat.characterIds || []).map((id) => ({ id, name: db.getCharacter(id)?.name || '(deleted)' })) } : {}),
     scenario: chat.scenarioTitle || null,
+    ...(isSolo && scenarioNodes[0] ? { environment: trim(scenarioNodes[0].content, 400) } : {}),
     total_nodes: Object.keys(tree.nodes).length,
   };
   const hasStart = opts.start !== undefined && opts.start !== null && String(opts.start).trim() !== '';
@@ -1932,12 +2045,31 @@ function agentToolDefs(cfg, settings = null) {
     { name: 'update_scenario', description: `Update title/description/content/special_notes; character_variables REPLACES the whole per-character map (use set_scenario_character_variables to merge instead).`, props: { id: { type: 'string' }, title: { type: 'string' }, description: { type: 'string' }, content: { type: 'string' }, special_notes: { type: 'string' }, character_variables: { type: 'object' } }, req: ['id'] },
     { name: 'set_scenario_character_variables', description: `Set per-character {{tag}} values on one scenario. MERGES given map for that character; replace=true replaces that character's map only.`, props: { scenario_id: { type: 'string' }, character_id: { type: 'string' }, variables: { type: 'object' }, replace: { type: 'boolean' } }, req: ['scenario_id', 'character_id', 'variables'] },
     { name: 'delete_scenario', description: 'Permanently delete a scenario (chats keep running without it).', props: { id: { type: 'string' } }, req: ['id'] },
+    { name: 'list_solo_scenes', description: 'List every saved solo environment scene (environment-only openings with no character) with id, title and a content preview.', props: {} },
+    { name: 'get_solo_scene', description: 'Get one saved solo scene: id, full environment content and timestamps.', props: { id: { type: 'string' } }, req: ['id'] },
+    { name: 'create_solo_scene', description: 'Create a saved solo environment scene for reuse in solo chats. content is the environment-only scene text (place, atmosphere, sensory detail; no character or dialogue; {{user}} allowed). title is a short evocative name. Only after the user approves the scene.', props: { title: { type: 'string' }, content: { type: 'string' } }, req: ['content'] },
+    { name: 'update_solo_scene', description: 'Update an existing saved solo scene title and/or environment content. Only send fields you want to change.', props: { id: { type: 'string' }, title: { type: 'string' }, content: { type: 'string' } }, req: ['id'] },
+    { name: 'delete_solo_scene', description: 'Permanently delete a saved solo scene. Only after the user explicitly asks for this.', props: { id: { type: 'string' } }, req: ['id'] },
+    { name: 'start_solo_chat', description: 'Start a real solo environment chat now, optionally from a saved solo_scene_id or from raw environment content. Returns the created chat id and title. Only when the user wants to begin playing immediately.', props: { solo_scene_id: { type: 'string', description: 'Saved solo scene id to use' }, content: { type: 'string', description: 'Custom environment text when not using a saved scene' }, title: { type: 'string' } } },
+    { name: 'list_chats', description: 'List every conversation in the library: single-character, group and solo environment chats, with id, title, owner/kind, scenario, message count, latest preview and updated time.', props: {} },
+    { name: 'create_chat', description: 'Create a new chat. For a single character: give character_id and optionally scenario_id ("open", "signature" or a saved scenario id) or scenario_content for a custom opening, plus optional title. For a group chat: give character_ids (2+ ids; character_id may be omitted) with optional scenario_content/title. Returns the new chat record summary.', props: { character_id: { type: 'string' }, character_ids: { type: 'array', description: 'Two or more character ids for a group chat' }, scenario_id: { type: 'string', description: '"open", "signature", or a saved scenario id' }, scenario_content: { type: 'string', description: 'Custom opening scene text' }, title: { type: 'string' } } },
+    { name: 'rename_chat', description: 'Rename an existing conversation. Only when the user asks for this or approves a suggested title.', props: { id: { type: 'string' }, title: { type: 'string' } }, req: ['id', 'title'] },
+    { name: 'delete_chat', description: 'Permanently delete a conversation and its branches. Only after the user explicitly asks for exactly this chat to be deleted.', props: { id: { type: 'string' } }, req: ['id'] },
     { name: 'list_personas', description: 'List the user personas ("who you play as"), with the active one marked.', props: {} },
     { name: 'create_persona', description: 'Create a user persona: name + description (what the roleplay model knows about the user). Does not auto-activate.', props: { name: { type: 'string' }, description: { type: 'string' }, note: { type: 'string' } }, req: ['name', 'description'] },
     { name: 'update_persona', description: 'Update a persona. description is what the roleplay model sees; note is private.', props: { id: { type: 'string' }, name: { type: 'string' }, description: { type: 'string' }, note: { type: 'string' } }, req: ['id'] },
     { name: 'set_active_persona', description: 'Switch who the user currently plays as.', props: { id: { type: 'string' } }, req: ['id'] },
     { name: 'list_presets', description: `List all roleplay AI presets in the user's library, including their names, providers, models, active status, and writing style / system prompts. Use this to understand how the user wants characters to write and how descriptions and scenes should be formed.`, props: {} },
     { name: 'get_preset', description: `Get full details of a specific AI preset by id, including its full writing instructions / system prompt, provider, model, temperature, and reasoning settings.`, props: { id: { type: 'string', description: 'Preset id' } }, req: ['id'] },
+    { name: 'create_preset', description: 'Create a roleplay AI preset with its own provider/model/connection plus writing style system prompt. Never include API keys unless the user explicitly provided one in this conversation.', props: { name: { type: 'string' }, provider: { type: 'string', description: 'openrouter, openai, anthropic, ollama or custom' }, baseUrl: { type: 'string' }, apiKey: { type: 'string' }, model: { type: 'string' }, temperature: { type: 'number' }, maxTokens: { type: 'integer' }, reasoning: { type: 'string' }, systemPrompt: { type: 'string' } }, req: ['name'] },
+    { name: 'update_preset', description: 'Update fields on an existing preset. Omit apiKey to keep the existing key.', props: { id: { type: 'string' }, name: { type: 'string' }, provider: { type: 'string' }, baseUrl: { type: 'string' }, apiKey: { type: 'string' }, model: { type: 'string' }, temperature: { type: 'number' }, maxTokens: { type: 'integer' }, reasoning: { type: 'string' }, systemPrompt: { type: 'string' } }, req: ['id'] },
+    { name: 'delete_preset', description: 'Permanently delete an AI preset. Only after the user explicitly asks for it.', props: { id: { type: 'string' } }, req: ['id'] },
+    { name: 'set_active_preset', description: 'Switch the active roleplay preset (or pass preset_id="" / null to use the main AI Connection).', props: { preset_id: { type: 'string' } }, req: ['preset_id'] },
+    { name: 'list_poses', description: 'List poses for a character (id, name, description, whether default, whether it has an image).', props: { character_id: { type: 'string' } }, req: ['character_id'] },
+    { name: 'create_pose', description: 'Create a new pose (name + director guidance description) on a character. Add artwork separately with generate_image/apply_image target="pose".', props: { character_id: { type: 'string' }, name: { type: 'string' }, description: { type: 'string' } }, req: ['character_id', 'name'] },
+    { name: 'update_pose', description: 'Update a pose name and/or director guidance description.', props: { id: { type: 'string' }, name: { type: 'string' }, description: { type: 'string' } }, req: ['id'] },
+    { name: 'set_default_pose', description: 'Mark a pose as the default pose for its character.', props: { character_id: { type: 'string' }, pose_id: { type: 'string' } }, req: ['character_id', 'pose_id'] },
+    { name: 'delete_pose', description: 'Permanently delete a pose from a character. Only after the user explicitly asks for it.', props: { id: { type: 'string' } }, req: ['id'] },
     { name: 'generate_image', description: `Generate an AI image from a text prompt. Without a target it just returns the image; with a character_id and target it applies it: target="portrait" sets the character portrait, target="pose" attaches it to a pose (pose_id updates an existing pose; pose_name/pose_description create a new one). Prompts that describe art style, framing and mood work best.`, props: { prompt: { type: 'string' }, character_id: { type: 'string' }, target: { type: 'string', description: '"portrait", "pose" or "none"' }, pose_id: { type: 'string', description: 'Update this existing pose instead of creating one', }, pose_name: { type: 'string', description: 'Name for a new pose (created when target="pose" and no pose_id given)' }, pose_description: { type: 'string', description: 'When to use this pose — guidance for the visual director' }, apply: { type: 'boolean', description: 'Legacy alias for target="portrait"' }, size: { type: 'string', description: 'e.g. 1024x1024' } }, req: ['prompt'] },
     { name: 'edit_image', description: `Edit an existing image with an instruction (e.g. "make it evening", "change the jacket to red") using the provider's image-edit model. Pick the source: source_type "last" (the last image this session produced), "character" (portrait, needs character_id), "pose" (needs pose_id) or "attachment" (an image the user attached, needs attachment_id). Then optionally apply it to a character portrait or pose like generate_image. Requires an image-edit capable provider.`, props: { prompt: { type: 'string' }, source_type: { type: 'string', description: '"last", "character", "pose" or "attachment"' }, source_id: { type: 'string', description: 'character_id, pose_id or attachment_id (required unless source_type="last")' }, character_id: { type: 'string' }, target: { type: 'string', description: '"portrait", "pose" or "none"' }, pose_id: { type: 'string' }, pose_name: { type: 'string' }, pose_description: { type: 'string' }, size: { type: 'string' } }, req: ['prompt'] },
     { name: 'apply_image', description: `Apply an existing image to a character — no AI provider needed. Source: source_type "attachment" (an image the user attached; attachment_id from the [attached image: ...] marker) or "last" (the last image produced this session). Target: character_id + target "portrait" or "pose" (pose_id to replace an existing pose's image, or pose_name/pose_description to create a new one). Use this to put user-uploaded artwork on a character or turn it into poses.`, props: { source_type: { type: 'string', description: '"attachment" or "last"' }, source_id: { type: 'string', description: 'attachment_id (required for source_type="attachment")' }, character_id: { type: 'string' }, target: { type: 'string', description: '"portrait" or "pose"' }, pose_id: { type: 'string' }, pose_name: { type: 'string' }, pose_description: { type: 'string' }, is_default: { type: 'boolean', description: 'Also mark this new/pose as the character\'s default pose' } }, req: ['character_id', 'target'] },
@@ -1962,12 +2094,23 @@ function agentNeed(args, req, toolName) {
 function agentSiteOverview(settings, cfg) {
   const chars = db.getCharacters();
   const scenes = db.getScenarios();
+  const soloScenes = db.getSoloScenes();
   const personas = db.getPersonalities();
   const presets = db.getPresets();
+  const chats = agentAllChatEntries().sort((a, b) => (b.chat.updatedAt || 0) - (a.chat.updatedAt || 0));
   return {
-    counts: { characters: chars.length, scenarios: scenes.length, personas: personas.length, presets: presets.length },
+    counts: {
+      characters: chars.length,
+      scenarios: scenes.length,
+      solo_scenes: soloScenes.length,
+      chats: chats.length,
+      personas: personas.length,
+      presets: presets.length,
+    },
     characters: chars.map((c) => ({ id: c.id, name: c.name })),
     scenarios: scenes.map((s) => ({ id: s.id, title: s.title })),
+    solo_scenes: soloScenes.map((sc) => ({ id: sc.id, title: sc.title || agentDeriveSoloTitle(sc.content) })),
+    recent_chats: chats.slice(0, 10).map(agentChatBrief),
     personas: personas.map((pp) => ({ id: pp.id, name: pp.name, active: pp.id === settings.activePersonalityId })),
     presets: presets.map((p) => ({ id: p.id, name: p.name, active: p.id === settings.activePresetId, provider: p.provider, model: p.model })),
     active_preset_id: settings.activePresetId,
@@ -2330,6 +2473,126 @@ async function runAgentTool(name, args, settings, cfg) {
       return { deleted: args.id };
     }
 
+    case 'list_solo_scenes':
+      return { soloScenes: db.getSoloScenes().map(agentSoloSceneBrief) };
+
+    case 'get_solo_scene': {
+      agentNeed(args, ['id'], name);
+      const sc = db.getSoloScene(args.id);
+      if (!sc) throw new Error('Solo scene not found: ' + args.id);
+      return sc;
+    }
+
+    case 'create_solo_scene': {
+      agentNeed(args, ['content'], name);
+      const sc = db.createSoloScene({
+        title: args.title || agentDeriveSoloTitle(args.content),
+        content: args.content,
+      });
+      db.addAgentChange({ action: `Created solo scene "${sc.title}"`, entityType: 'soloScene', entityId: sc.id });
+      return { created: sc, note: 'Saved in the Solo environment launcher and Scenarios → Saved solo scenes. Use start_solo_chat to begin it now.' };
+    }
+
+    case 'update_solo_scene': {
+      agentNeed(args, ['id'], name);
+      const fields = {};
+      if (args.title !== undefined) fields.title = String(args.title || '');
+      if (args.content !== undefined) fields.content = String(args.content || '');
+      const sc = db.updateSoloScene(args.id, fields);
+      if (!sc) throw new Error('Solo scene not found: ' + args.id);
+      db.addAgentChange({ action: `Updated solo scene "${sc.title}"`, entityType: 'soloScene', entityId: sc.id });
+      return { updated: sc };
+    }
+
+    case 'delete_solo_scene': {
+      agentNeed(args, ['id'], name);
+      const sc = db.getSoloScene(args.id);
+      db.deleteSoloScene(args.id);
+      db.addAgentChange({ action: `Deleted solo scene "${sc ? sc.title : args.id}"`, entityType: 'soloScene', entityId: args.id });
+      return { deleted: args.id };
+    }
+
+    case 'start_solo_chat': {
+      if (!args.solo_scene_id && !args.content) throw new Error('Provide solo_scene_id or content to start a solo chat');
+      const env = db.getEnvironmentCharacter();
+      if (!env) throw new Error('Solo environment is not available');
+      let content = String(args.content || '').trim();
+      let saved = null;
+      if (args.solo_scene_id) {
+        saved = db.getSoloScene(args.solo_scene_id);
+        if (!saved) throw new Error('Solo scene not found: ' + args.solo_scene_id);
+        if (!content) content = saved.content;
+      }
+      if (!content) throw new Error('Solo scene content is empty');
+      const title = String(args.title || (saved && saved.title) || agentDeriveSoloTitle(content)).trim().slice(0, 80);
+      const chat = db.createChat(env.id, null, { scenario: content, title });
+      db.addAgentChange({ action: `Started solo chat "${chat.title}"`, entityType: 'chat', entityId: chat.id });
+      return { created: agentChatBrief({ chat, owner: env }), note: 'The solo chat is saved in the user\'s library. Open it from Conversations.' };
+    }
+
+    case 'list_chats': {
+      const chats = agentAllChatEntries().sort((a, b) => (b.chat.updatedAt || 0) - (a.chat.updatedAt || 0));
+      return { chats: chats.map(agentChatBrief) };
+    }
+
+    case 'create_chat': {
+      const ids = [];
+      const pushId = (id) => { if (typeof id === 'string' && id && !ids.includes(id)) ids.push(id); };
+      if (Array.isArray(args.character_ids)) args.character_ids.forEach(pushId);
+      pushId(args.character_id);
+      if (!ids.length) throw new Error('character_id or character_ids is required');
+      for (const id of ids) {
+        const c = db.getCharacter(id);
+        if (!c) throw new Error('Character not found: ' + id);
+        if (c.isEnvironment) throw new Error('Use start_solo_chat for solo environment chats');
+      }
+      const rawCustom = args.scenario_content !== undefined ? args.scenario_content : args.scenarioContent;
+      const custom = rawCustom !== undefined && rawCustom !== null ? String(rawCustom).trim() : '';
+      let chat;
+      if (ids.length > 1) {
+        chat = custom
+          ? db.createChat(ids[0], null, { scenario: custom }, ids)
+          : db.createChat(ids[0], 'open', null, ids);
+      } else {
+        const scenarioId = args.scenario_id || args.scenarioId || 'open';
+        if (custom) chat = db.createChat(ids[0], null, { scenario: custom });
+        else {
+          if (scenarioId !== 'open' && scenarioId !== 'signature' && !db.getScenario(scenarioId)) {
+            throw new Error('Scenario not found: ' + scenarioId);
+          }
+          chat = db.createChat(ids[0], scenarioId);
+        }
+      }
+      if (args.title && String(args.title).trim()) {
+        db.renameChat(chat.id, String(args.title).trim(), false);
+        chat = db.getChat(chat.id);
+      }
+      const owner = db.getCharacter(chat.characterId);
+      db.addAgentChange({ action: `Created chat "${chat.title}"`, entityType: 'chat', entityId: chat.id });
+      return { created: agentChatBrief({ chat, owner }), note: 'The new conversation is saved in the user\'s library.' };
+    }
+
+    case 'rename_chat': {
+      agentNeed(args, ['id', 'title'], name);
+      const chat = db.getChat(args.id);
+      if (!chat) throw new Error('Chat not found: ' + args.id);
+      const newTitle = String(args.title).trim();
+      if (!newTitle) throw new Error('title is required');
+      db.renameChat(args.id, newTitle, false);
+      const fresh = db.getChat(args.id);
+      db.addAgentChange({ action: `Renamed chat to "${fresh.title}"`, entityType: 'chat', entityId: args.id });
+      return { renamed: agentChatBrief({ chat: fresh, owner: db.getCharacter(fresh.characterId) }) };
+    }
+
+    case 'delete_chat': {
+      agentNeed(args, ['id'], name);
+      const chat = db.getChat(args.id);
+      if (!chat) throw new Error('Chat not found: ' + args.id);
+      db.deleteChat(args.id);
+      db.addAgentChange({ action: `Deleted chat "${chat.title}"`, entityType: 'chat', entityId: args.id });
+      return { deleted: args.id, title: chat.title };
+    }
+
     case 'list_personas': {
       const personas = db.getPersonalities();
       return { personas: personas.map((pp) => ({ id: pp.id, name: pp.name, active: pp.id === settings.activePersonalityId, description: agentTrim(pp.description, 200) })) };
@@ -2392,6 +2655,110 @@ async function runAgentTool(name, args, settings, cfg) {
         reasoning: p.reasoning,
         system_prompt: p.systemPrompt || '',
       };
+    }
+
+    case 'create_preset': {
+      agentNeed(args, ['name'], name);
+      const p = db.createPreset({
+        name: args.name,
+        provider: args.provider,
+        baseUrl: args.baseUrl,
+        apiKey: args.apiKey || '',
+        model: args.model,
+        temperature: args.temperature,
+        maxTokens: args.maxTokens,
+        reasoning: args.reasoning,
+        systemPrompt: args.systemPrompt,
+      });
+      db.addAgentChange({ action: `Created preset "${p.name}"`, entityType: 'preset', entityId: p.id });
+      return { created: agentPresetBrief(p, settings.activePresetId), note: 'Use set_active_preset to make it the active style.' };
+    }
+
+    case 'update_preset': {
+      agentNeed(args, ['id'], name);
+      const existing = db.getPreset(args.id);
+      if (!existing) throw new Error('Preset not found: ' + args.id);
+      const fields = {};
+      for (const k of ['name', 'provider', 'baseUrl', 'apiKey', 'model', 'temperature', 'maxTokens', 'reasoning', 'systemPrompt']) {
+        if (args[k] !== undefined) fields[k] = args[k];
+      }
+      if (args.system_prompt !== undefined) fields.systemPrompt = args.system_prompt;
+      if (args.max_tokens !== undefined) fields.maxTokens = args.max_tokens;
+      const p = db.updatePreset(args.id, fields);
+      if (!p) throw new Error('Preset not found: ' + args.id);
+      db.addAgentChange({ action: `Updated preset "${p.name}"`, entityType: 'preset', entityId: p.id });
+      return { updated: agentPresetBrief(p, settings.activePresetId), changed: Object.keys(fields) };
+    }
+
+    case 'delete_preset': {
+      agentNeed(args, ['id'], name);
+      const p = db.getPreset(args.id);
+      if (!p) throw new Error('Preset not found: ' + args.id);
+      db.deletePreset(args.id);
+      if (settings.activePresetId === args.id) db.updateSettings({ activePresetId: null });
+      db.addAgentChange({ action: `Deleted preset "${p.name}"`, entityType: 'preset', entityId: args.id });
+      return { deleted: args.id };
+    }
+
+    case 'set_active_preset': {
+      if (args.preset_id === undefined || args.preset_id === null) throw new Error('preset_id is required (use "" for the main AI connection)');
+      const id = String(args.preset_id || '').trim();
+      if (!id) {
+        db.updateSettings({ activePresetId: null });
+        db.addAgentChange({ action: 'Switched to the main AI connection', entityType: 'settings', entityId: '' });
+        return { active_preset: null };
+      }
+      const p = db.getPreset(id);
+      if (!p) throw new Error('Preset not found: ' + id);
+      db.updateSettings({ activePresetId: id });
+      db.addAgentChange({ action: `Activated preset "${p.name}"`, entityType: 'preset', entityId: p.id });
+      return { active_preset: agentPresetBrief(p, id) };
+    }
+
+    case 'list_poses': {
+      agentNeed(args, ['character_id'], name);
+      const c = db.getCharacter(args.character_id);
+      if (!c) throw new Error('Character not found: ' + args.character_id);
+      return { character_id: c.id, poses_enabled: !!c.posesEnabled, poses: db.getPoses(c.id, { withImages: false }).map(agentPoseBrief) };
+    }
+
+    case 'create_pose': {
+      agentNeed(args, ['character_id', 'name'], name);
+      const c = db.getCharacter(args.character_id);
+      if (!c) throw new Error('Character not found: ' + args.character_id);
+      const pose = db.createPose(c.id, { name: args.name, description: args.description || '' });
+      db.addAgentChange({ action: `Created pose "${pose.name}" for "${c.name}"`, entityType: 'pose', entityId: pose.id });
+      return { created: agentPoseBrief(pose) };
+    }
+
+    case 'update_pose': {
+      agentNeed(args, ['id'], name);
+      const existing = db.getPose(args.id);
+      if (!existing) throw new Error('Pose not found: ' + args.id);
+      const fields = {};
+      if (args.name !== undefined) fields.name = String(args.name || '');
+      if (args.description !== undefined) fields.description = String(args.description || '');
+      const pose = db.updatePose(args.id, fields);
+      if (!pose) throw new Error('Pose not found: ' + args.id);
+      db.addAgentChange({ action: `Updated pose "${pose.name}"`, entityType: 'pose', entityId: pose.id });
+      return { updated: agentPoseBrief(pose) };
+    }
+
+    case 'set_default_pose': {
+      agentNeed(args, ['character_id', 'pose_id'], name);
+      const pose = db.setDefaultPose(args.character_id, args.pose_id);
+      if (!pose) throw new Error('Pose not found for this character');
+      db.addAgentChange({ action: `Set default pose "${pose.name}"`, entityType: 'pose', entityId: pose.id });
+      return { default_pose: agentPoseBrief(pose) };
+    }
+
+    case 'delete_pose': {
+      agentNeed(args, ['id'], name);
+      const pose = db.getPose(args.id);
+      if (!pose) throw new Error('Pose not found: ' + args.id);
+      db.deletePose(args.id);
+      db.addAgentChange({ action: `Deleted pose "${pose.name}"`, entityType: 'pose', entityId: args.id });
+      return { deleted: args.id };
     }
 
     case 'generate_image': {
@@ -2903,6 +3270,18 @@ function buildAgentSystem(settings, activeChatId) {
     const cvk = Object.keys(s.characterVariables || {});
     ctx.push(`  - ${brief.id} | ${brief.title} | vars required: ${brief.required_vars.join(', ') || '—'} | values configured for: ${cvk.join(', ') || '—'}`);
   }
+  const soloScenes = db.getSoloScenes();
+  ctx.push(`- Saved solo scenes (${soloScenes.length}):`);
+  for (const sc of soloScenes) {
+    ctx.push(`  - ${sc.id} | ${sc.title || agentDeriveSoloTitle(sc.content)} | ${agentTrim(sc.content, 140)}`);
+  }
+  const chatEntries = agentAllChatEntries().sort((a, b) => (b.chat.updatedAt || 0) - (a.chat.updatedAt || 0));
+  ctx.push(`- Conversations (${chatEntries.length} total — use list_chats for all):`);
+  for (const entry of chatEntries.slice(0, 8)) {
+    const b = agentChatBrief(entry);
+    ctx.push(`  - ${b.id} | ${b.kind} | "${b.title}" | ${b.owner_name} | ${b.messages} msg | ${b.scenario ? `scenario: ${b.scenario}` : 'no scenario'}`);
+  }
+  if (chatEntries.length > 8) ctx.push(`  - … and ${chatEntries.length - 8} more conversation(s) — call list_chats`);
 
   return [AGENT_IDENTITY, ctx.join('\n'), AGENT_ENTITY_GUIDE, AGENT_WORKFLOW, AGENT_RULES].join('\n\n');
 }

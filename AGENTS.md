@@ -175,15 +175,18 @@ Characters support multiple poses (`poses` table) containing an image and descri
 ### 4.5 Built-in AI Build Agent
 Long-running assistant conversation stored in `agent_messages` (persisted thread; clearing snapshots the DB first).
 - **Endpoint**: `POST /api/agent/chat` (SSE). Delivers events: `delta`, `status`, `tool_call`, `tool_result`, `done`, `error`.
-- **Live Context Injection**: Every turn calls `buildAgentSystem(settings)`, injecting persona, active preset writing rules, presets library overview, and characters/scenarios rosters.
+- **Live Context Injection**: Every turn calls `buildAgentSystem(settings)`, injecting persona, active preset writing rules, presets library overview, characters/scenarios/solo-scene rosters and recent conversations.
 - **Tool-Calling Loop**: Supports up to 8 iterations with live delta streaming (`agentCallOpenAI` / `agentCallAnthropic`), graceful fallback to non-streaming retries, and JSON-aware result capping (`capToolResultJson`).
 - **Tools**:
   - `site_overview`, `list_characters`, `get_character`, `create_character`, `update_character`, `set_character_variables`, `delete_character`.
   - `set_signature_scenario`: Dedicated tool for managing character signature opening scenes.
   - `list_scenarios`, `get_scenario`, `create_scenario`, `update_scenario`, `set_scenario_character_variables`, `delete_scenario`.
+  - `list_solo_scenes`, `get_solo_scene`, `create_solo_scene`, `update_solo_scene`, `delete_solo_scene`, `start_solo_chat`: Manage saved environment-only scenes and launch solo chats directly.
+  - `list_chats`, `create_chat`, `rename_chat`, `delete_chat`: Inspect conversations and start/rename/delete single-character, group or solo chats.
   - `list_personas`, `create_persona`, `update_persona`, `set_active_persona`.
-  - `list_presets`, `get_preset`.
-  - `read_chat`: Reads open chat or specified `chat_id` in `linear` (transcript) or `tree` (branches) modes with pagination (`start`/`limit`).
+  - `list_presets`, `get_preset`, `create_preset`, `update_preset`, `delete_preset`, `set_active_preset`.
+  - `list_poses`, `create_pose`, `update_pose`, `set_default_pose`, `delete_pose`.
+  - `read_chat`: Reads open chat or specified `chat_id` in `linear` (transcript) or `tree` (branches) modes with pagination (`start`/`limit`); identifies solo/group chats and includes solo environment text.
   - `generate_image`, `edit_image`, `apply_image`: Image generation, editing, and portrait/pose application.
 - **Session Checkpoints & Rollbacks**:
   - Atomic database checkpoint (`agent-session-checkpoint.db`) taken before the first mutation.
