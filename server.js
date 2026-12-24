@@ -1794,7 +1794,7 @@ const AGENT_RULES = `## Ground rules
 - Be honest about limits: when something is not possible with your tools, say so instead of pretending.
 - Keep replies tight. One decision at a time so the user is never overwhelmed.
 - Work efficiently with tools: batch independent read calls in a single assistant message, never repeat the exact same tool call with identical arguments, and do not re-read something you already know. Once you have enough information or have finished the requested changes, stop calling tools and write the final answer immediately.
-- Reading conversations: call read_chat with mode="digest" (default) for a complete compressed overview in ONE call, or query="keyword" to search. Never page through a long conversation with linear/tree start= calls just to understand it; only use linear mode for exact wording/ids of a specific small range.`;
+- Reading conversations: the currently open chat's latest transcript is already in your context — do not call read_chat for it unless you need older messages not shown. For any other chat, one read_chat call with mode="digest" (default) gives a complete compressed overview with message ids; use query="keyword" to find details and message_id="<id>" for the FULL exact text of a single message. NEVER call read_chat again with different mode/start/limit values just to see past a "…" truncation — fetch that message by message_id instead. Never call read_chat more than 1-2 times for the same chat.`;
 
 function agentTrim(s, n = 300) {
   const t = String(s == null ? '' : s);
@@ -1976,6 +1976,36 @@ function agentReadChat(chatId, mode, opts = {}) {
     return n.role;
   };
 
+  /* Exact message fetch: return one node's full text (paged by offset if
+     unusually long) so callers never need to hunt through pagination/view
+     modes to see the end of a truncated message. */
+  const rawMessageId = String(opts.messageId || '').trim();
+  if (rawMessageId) {
+    const node = tree.nodes[rawMessageId];
+    if (!node) throw new Error('Message not found: ' + rawMessageId);
+    const full = String(node.content || '');
+    const offset = Math.max(0, Math.floor(Number(opts.offset) || 0));
+    const budget = 5200;
+    const chunk = full.slice(offset, offset + budget);
+    const nextOffset = offset + chunk.length < full.length ? offset + chunk.length : null;
+    return {
+      ...meta,
+      mode: 'message',
+      message: {
+        id: node.id,
+        role: node.role,
+        speaker: speakerOf(node),
+        content: chunk,
+        content_length: full.length,
+        offset,
+        next_offset: nextOffset,
+      },
+      note: nextOffset
+        ? `Message ${node.id} is ${full.length} chars; showed ${offset}–${offset + chunk.length - 1}. Call read_chat again with message_id="${node.id}" and offset=${nextOffset} to read the rest.`
+        : `Full exact text of message ${node.id}.`,
+    };
+  }
+
   /* Search mode: find matching messages on the active branch without paging
      through the whole conversation. */
   const rawQuery = String(opts.query || '').trim();
@@ -1989,12 +2019,27 @@ function agentReadChat(chatId, mode, opts = {}) {
       const lower = content.toLowerCase();
       const hit = lower.includes(q) || (words.length > 1 && words.every((w) => lower.includes(w)));
       if (!hit) continue;
+      const hitPos = (() => {
+        const exact = lower.indexOf(q);
+        if (exact >= 0) return exact;
+        if (words.length) {
+          for (const w of words) {
+            const pos = lower.indexOf(w);
+            if (pos >= 0) return pos;
+          }
+        }
+        return 0;
+      })();
+      const exStart = Math.max(0, hitPos - 220);
+      const exEnd = Math.min(content.length, hitPos + Math.max(rawQuery.length, 80) + 380);
+      const excerpt = (exStart > 0 ? '…' : '') + content.slice(exStart, exEnd) + (exEnd < content.length ? '…' : '');
       matches.push({
         index: i,
         id: n.id,
         role: n.role,
         speaker: speakerOf(n),
-        content: trim(content, 560),
+        content: excerpt,
+        content_length: content.length,
       });
       if (matches.length >= 24) break;
     }
@@ -2005,7 +2050,7 @@ function agentReadChat(chatId, mode, opts = {}) {
       total_turns: total,
       matches,
       note: matches.length
-        ? `Found ${matches.length} matching message(s) on the active branch (max 24 shown). Use mode="linear" with start=<index> only if you need the full exact text around a match.`
+        ? `Found ${matches.length} matching message(s) on the active branch (max 24 shown; excerpts around the match). To get a match's full exact text, call read_chat with message_id="<id>" — do not repeat keyword searches.`
         : `No message matched "${rawQuery}" on the active branch. Try a shorter keyword or mode="digest" for an overview.`,
     };
   }
@@ -2016,8 +2061,8 @@ function agentReadChat(chatId, mode, opts = {}) {
   if (mode === 'digest') {
     const budget = AGENT_READ_BUDGET;
     const lineFor = (n, i, cap) => {
-      const nid = n.id;
-      return `[${i}] ${speakerOf(n)}: ${String(n.content || '').replace(/\s+/g, ' ').trim().slice(0, cap)}${String(n.content || '').length > cap ? '…' : ''}`;
+      const raw = String(n.content || '').replace(/\s+/g, ' ').trim();
+      return `[${i}] id=${n.id} ${speakerOf(n)}: ${raw.slice(0, cap)}${raw.length > cap ? '…' : ''}`;
     };
     let cap = Math.max(24, Math.min(700, Math.floor((budget - 350) / Math.max(1, total)) - 32));
     let transcript = path.map((n, i) => lineFor(n, i, cap)).join('\n');
@@ -2050,7 +2095,7 @@ function agentReadChat(chatId, mode, opts = {}) {
       mode: 'digest',
       total_turns: total,
       transcript,
-      note: `Compressed digest of the whole active branch in one call (${total} message${total === 1 ? '' : 's'}). Use query="keyword" to search exact details or mode="linear" with start/limit only when you need exact wording/ids. Do NOT page through the whole chat message-by-message.`,
+      note: `Compressed digest of the whole active branch in one call (${total} message${total === 1 ? '' : 's'}; each line shows its index and id). For the full exact text of a specific message, call read_chat with message_id="<id>". Do NOT call digest/linear/tree repeatedly or page through the chat — that is what message_id and query are for.`,
     };
   }
 
@@ -2095,7 +2140,12 @@ function agentReadChat(chatId, mode, opts = {}) {
 
   // linear mode (exact messages for a specific range)
   const reqLimit = Math.max(1, Math.min(Number(opts.limit) || 20, 60));
-  const contentCap = Math.max(160, Math.min(700, Math.floor(6400 / (reqLimit + 2))));
+  let contentCap;
+  if (reqLimit <= 1) contentCap = 5000;
+  else if (reqLimit <= 2) contentCap = 2600;
+  else if (reqLimit <= 3) contentCap = 1750;
+  else if (reqLimit <= 5) contentCap = 1200;
+  else contentCap = Math.max(180, Math.min(800, Math.floor(6400 / (reqLimit + 2))));
   const start = hasStart
     ? Math.max(0, Math.min(Math.floor(Number(opts.start)), Math.max(0, total - 1)))
     : Math.max(0, total - reqLimit); // default: the most recent page
@@ -2103,7 +2153,7 @@ function agentReadChat(chatId, mode, opts = {}) {
   let used = 0;
   let i = start;
   while (i < total && messages.length < reqLimit) {
-    const m = { id: path[i].id, role: path[i].role, content: trim(path[i].content, contentCap) };
+    const m = { index: i, id: path[i].id, role: path[i].role, content: trim(path[i].content, contentCap) };
     const w = JSON.stringify(m).length + 1;
     if (used + w > AGENT_READ_BUDGET && messages.length > 0) break;
     messages.push(m);
@@ -2124,8 +2174,8 @@ function agentReadChat(chatId, mode, opts = {}) {
     next_start: nextStart,
     messages,
     note: hints.length
-      ? `Messages ${start}–${end} of ${total}. ${hints.join('; ')}. For a full overview in ONE call use mode="digest"; to find something specific use query="keyword" — do not page through the whole conversation message-by-message.`
-      : `Messages ${start}–${end} of ${total} — this range has been read. Use mode="digest" for the whole branch overview, query="keyword" to search, or mode="tree" for alternative branches.`,
+      ? `Messages ${start}–${end} of ${total}. ${hints.join('; ')}. For a full overview in ONE call use mode="digest"; for exact full text of one message use message_id="<id>" (shown in linear results too) or query="keyword" to find something — do not page through the whole conversation message-by-message.`
+      : `Messages ${start}–${end} of ${total} — this range has been read. Use mode="digest" for the whole branch overview, message_id="<id>" for one message's full text, query="keyword" to search, or mode="tree" for alternative branches.`,
   };
 }
 
@@ -2160,11 +2210,13 @@ function agentToolDefs(cfg, settings = null) {
     { name: 'get_scenario', description: 'Full scenario record: title, description, full content, special notes, per-character variable values (characterVariables) and separate per-persona variable values (personaVariables).', props: { id: { type: 'string' } }, req: ['id'] },
     {
       name: 'read_chat',
-      description: 'Read a chat conversation. Without chat_id, reads the chat the user currently has open. RECOMMENDED DEFAULT: mode="digest" returns a compact digest of the ENTIRE active branch in ONE call — use it whenever you need the gist, context, summary, or to answer questions about a long chat. Use query="keyword" to search messages directly instead of paging. Use mode="linear" only when you need exact full wording or ids for a specific range (start/limit). Use mode="tree" only when you need alternative branches/versions. NEVER page through a long chat message-by-message — switch to digest or query instead. limit caps messages (linear) or tree lines (tree) per call (default 20).',
+      description: 'Read a chat. Omit chat_id for the currently open chat. START HERE: call with no extra params (default mode="digest") to get the whole active branch in ONE compressed call. Digest lines show index and message id: if you need one message\'s FULL exact text (digest/linear may end with …), call read_chat with message_id="<id>" — do NOT re-read the chat with different mode/start/limit values. Use query="keyword" to find relevant messages; use message_id for exact full message text; use mode="linear" only for a small exact slice (start/limit) with node ids; mode="tree" only for alternative branches. Every message has an id in digest, linear, search, and tree results.',
       props: {
         chat_id: { type: 'string', description: 'Chat id to read. Omit to read the currently open chat.' },
-        mode: { type: 'string', description: '"digest" (default, whole active branch compressed in one call), "linear" (exact slice, paged), or "tree" (all versions and branches).' },
-        query: { type: 'string', description: 'Optional search text — returns matching messages on the active branch with their indices instead of paging.' },
+        mode: { type: 'string', description: '"digest" (default, whole active branch in one call), "linear" (small exact slice, paged), or "tree" (all versions and branches).' },
+        message_id: { type: 'string', description: 'Fetch the full exact text of one message by its node id (from any digest/linear/search/tree result). This is the correct way to see text beyond a … truncation — never re-read the whole chat for that.' },
+        offset: { type: 'integer', description: 'Character offset when fetching a very long message_id (continue at next_offset if returned).' },
+        query: { type: 'string', description: 'Optional search text — returns matching messages on the active branch with excerpts around the hit and their ids instead of paging.' },
         start: { type: 'integer', description: 'Page position for linear/tree mode only: message index or tree-line index.' },
         limit: { type: 'integer', description: 'Max messages (linear) or tree lines (tree) per call for linear/tree modes. Default 20.' },
       },
@@ -2253,7 +2305,11 @@ function agentSiteOverview(settings, cfg) {
 function sanitizeForModel(value) {
   if (typeof value === 'string') {
     if (value.startsWith('data:image') && value.length > 256) return '[image data url, hidden from the model]';
-    if (value.length > 4000) return agentTrim(value, 2000);
+    /* Keep exact message/tool text intact up to the overall per-result budget;
+       capToolResultJson handles the aggregate cap separately. The old 2000-char
+       pre-trim silently cut long chat messages and made the Agent loop trying
+       to read the rest. */
+    if (value.length > 16000) return agentTrim(value, 8000);
     return value;
   }
   if (Array.isArray(value)) return value.map(sanitizeForModel);
@@ -2561,7 +2617,13 @@ async function runAgentTool(name, args, settings, cfg) {
       if (!chatId) throw new Error('No chat_id given and the user has no chat open right now.');
       const modeArg = String(args.mode || 'digest').toLowerCase();
       const mode = ['linear', 'tree', 'digest'].includes(modeArg) ? modeArg : 'digest';
-      const r = agentReadChat(chatId, mode, { start: args.start, limit: args.limit, query: args.query });
+      const r = agentReadChat(chatId, mode, {
+        start: args.start,
+        limit: args.limit,
+        query: args.query,
+        messageId: args.message_id || args.messageId,
+        offset: args.offset,
+      });
       if (!r) throw new Error('Chat not found: ' + chatId);
       return r;
     }
@@ -3310,7 +3372,9 @@ async function agentCallAnthropicPlain(cfg, system, messages, tools, signal) {
 async function agentFinalizeTurn(cfg, system, rows, signal, tools = [], reason = 'step limit') {
   const why = reason === 'duplicate'
     ? 'The tool loop stopped because the same tool call kept repeating without progress.'
-    : 'You have reached the maximum number of tool steps for this turn.';
+    : reason === 'read limit'
+      ? 'The chat has already been read enough in this turn; do not call read_chat again.'
+      : 'You have reached the maximum number of tool steps for this turn.';
   const reminder = system + `\n\n## Tool loop stopped: ${reason}\n${why} Do not call any tools. Summarize what you found or changed, and give the user a clear final answer or concrete next step now.`;
   if (cfg.provider === 'anthropic') {
     const resp = await agentCallAnthropicPlain(cfg, reminder, mapAgentHistoryAnthropic(rows), [], signal);
@@ -3483,7 +3547,33 @@ function buildAgentSystem(settings, activeChatId) {
       const acKind = acChar && acChar.isEnvironment
         ? 'solo environment chat (no character — the user is alone; saved characters can be brought in via directives)'
         : `character "${acChar ? acChar.name : '?'}"`;
-      ctx.push(`- Chat the user currently has OPEN in the UI: "${ac.title}" (id: ${ac.id}) — ${acKind}${ac.scenarioTitle ? `, scenario "${ac.scenarioTitle}"` : ', no scenario'}. read_chat with no chat_id reads this one.`);
+      ctx.push(`- Chat the user currently has OPEN in the UI: "${ac.title}" (id: ${ac.id}) — ${acKind}${ac.scenarioTitle ? `, scenario "${ac.scenarioTitle}"` : ', no scenario'}. Its latest transcript is included below — you do NOT need to call read_chat for this chat unless you need older messages or branches.`);
+      try {
+        const acTree = db.getTree(ac.id);
+        const acPath = db.pathNodes(acTree, db.treeTip(acTree)).filter((n) => n.role !== 'root');
+        if (acPath.length) {
+          const shown = acPath.slice(-12);
+          const lines = shown.map((n, idx) => {
+            let speaker = n.role;
+            if (n.role === 'user') speaker = persona ? persona.name : 'User';
+            else if (n.role === 'scenario') speaker = acChar && acChar.isEnvironment ? 'Environment setup' : 'Scenario';
+            else if (n.role === 'summary') speaker = 'Summary';
+            else if (n.role === 'injection') speaker = 'Directive';
+            else if (n.role === 'char') {
+              if (acChar && acChar.isEnvironment) speaker = 'Environment';
+              else {
+                const sp = n.characterId ? db.getCharacter(n.characterId) : acChar;
+                speaker = sp ? sp.name : (acChar ? acChar.name : 'Character');
+              }
+            }
+            return `${acPath.length > shown.length ? `(message ${acPath.length - shown.length + idx + 1}) ` : ''}${speaker}: ${agentTrim(String(n.content || '').replace(/\s+/g, ' ').trim(), 240)}`;
+          });
+          const head = acPath.length > shown.length
+            ? `  Latest ${shown.length} of ${acPath.length} active-branch messages (older messages not shown):`
+            : `  Full active-branch transcript (${acPath.length} message${acPath.length === 1 ? '' : 's'}):`;
+          ctx.push(`${head}\n  ${lines.join('\n  ')}`);
+        }
+      } catch {}
     }
   } else {
     ctx.push('- No chat is currently open in the UI (welcome screen). read_chat needs an explicit chat_id.');
@@ -3622,6 +3712,7 @@ async function runAgentChat(body, emit, ctrl) {
   /* Identical tool calls repeated inside one turn are skipped so a confused
      model cannot burn the whole step budget re-running the same read. */
   const seenToolCalls = new Map();
+  const readChatCounts = new Map();
   let consecutiveNoProgress = 0;
   let stopReason = 'step limit';
 
@@ -3643,6 +3734,7 @@ async function runAgentChat(body, emit, ctrl) {
         const arow = db.addAgentMessage({ role: 'assistant', content: resp.text || '', toolCalls: resp.toolCalls });
         rows.push(arow);
         let turnProgress = false;
+        let forceFinalize = false;
         for (const call of resp.toolCalls) {
           emit({ type: 'tool_call', id: call.id, name: call.name, args: call.args || {} });
           const toolT0 = Date.now();
@@ -3657,14 +3749,31 @@ async function runAgentChat(body, emit, ctrl) {
             result = { error };
             tlog('agent', `🔁 duplicate tool call skipped: ${call.name}(${truncArg(call.args)})`);
           } else {
-            seenToolCalls.set(callSig, true);
-            turnProgress = true;
-            try {
-              result = await runAgentTool(call.name, call.args || {}, settings, cfg);
-            } catch (e) {
-              ok = false;
-              error = String(e.message || e);
-              result = { error };
+            const readTarget = call.name === 'read_chat' ? String((call.args && call.args.chat_id) || cfg.activeChatId || '(current)') : null;
+            if (readTarget) {
+              const n = readChatCounts.get(readTarget) || 0;
+              if (n >= 5) {
+                ok = false;
+                error = 'Chat read limit reached for this turn: this chat has already been read 5 times. Stop calling read_chat, use the information already returned, and answer the user now.';
+                result = { error };
+                forceFinalize = true;
+                tlog('agent', `⛔ read_chat cap reached for chat ${readTarget} — forcing final answer`);
+              } else {
+                readChatCounts.set(readTarget, n + 1);
+              }
+            }
+            if (!forceFinalize || call.name !== 'read_chat' || ok !== false) {
+              if (!(call.name === 'read_chat' && forceFinalize)) {
+                seenToolCalls.set(callSig, true);
+                turnProgress = true;
+                try {
+                  result = await runAgentTool(call.name, call.args || {}, settings, cfg);
+                } catch (e) {
+                  ok = false;
+                  error = String(e.message || e);
+                  result = { error };
+                }
+              }
             }
           }
           toolRuns++;
@@ -3683,6 +3792,12 @@ async function runAgentChat(body, emit, ctrl) {
           });
           rows.push(trow);
           emit({ type: 'tool_result', id: call.id, name: call.name, ok, error, result });
+          if (forceFinalize) break;
+        }
+        if (forceFinalize) {
+          stopReason = 'read limit';
+          tlog('agent', '↻ chat read cap reached — stopping tool loop to finalize');
+          break;
         }
         if (!turnProgress) {
           consecutiveNoProgress++;
@@ -3715,7 +3830,9 @@ async function runAgentChat(body, emit, ctrl) {
 
     let fallback = stopReason === 'duplicate'
       ? 'I stopped because my tool calls kept repeating the same step. The completed tool results are saved — tell me to continue and I will finish from here.'
-      : `I hit the tool-step limit (${maxIterations}) for this turn before wrapping up. The completed tool steps are saved — tell me to continue and I will finish from here.`;
+      : stopReason === 'read limit'
+        ? 'I stopped re-reading the chat after several attempts. The chat contents are available — tell me to continue and I will answer from what I already read.'
+        : `I hit the tool-step limit (${maxIterations}) for this turn before wrapping up. The completed tool steps are saved — tell me to continue and I will finish from here.`;
     try {
       emit({ type: 'status', status: 'thinking' });
       const finalized = await agentFinalizeTurn(cfg, system, rows, ctrl.signal, tools, stopReason);
