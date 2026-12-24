@@ -223,46 +223,73 @@ function expandPromptMacros(s, char, persona, chatOrScenario = null, isSignature
   const userName = persona ? persona.name : 'the user';
   const charName = (char && char.name) || 'the character';
   const charId = (char && char.id) || (chatOrScenario && (chatOrScenario.characterId || chatOrScenario.character_id));
+  const personaId = (persona && persona.id) || null;
 
   let scenarioId = null;
   let scenarioObj = null;
+  let soloSceneId = null;
+  let soloSceneObj = null;
 
   if (typeof chatOrScenario === 'string') {
     scenarioId = chatOrScenario;
   } else if (chatOrScenario && typeof chatOrScenario === 'object') {
-    if (chatOrScenario.characterVariables || chatOrScenario.character_variables) {
+    if (chatOrScenario.characterVariables || chatOrScenario.character_variables ||
+        chatOrScenario.personaVariables || chatOrScenario.persona_variables) {
       scenarioObj = chatOrScenario;
-    } else if (chatOrScenario.scenarioId || chatOrScenario.scenario_id) {
-      scenarioId = chatOrScenario.scenarioId || chatOrScenario.scenario_id;
+    } else {
+      if (chatOrScenario.scenarioId || chatOrScenario.scenario_id) {
+        scenarioId = chatOrScenario.scenarioId || chatOrScenario.scenario_id;
+      }
+      if (chatOrScenario.soloSceneId || chatOrScenario.solo_scene_id) {
+        soloSceneId = chatOrScenario.soloSceneId || chatOrScenario.solo_scene_id;
+      }
     }
   }
 
   if (!scenarioObj && scenarioId && scenarioId !== 'signature') {
-    try {
-      scenarioObj = db.getScenario(scenarioId);
-    } catch {}
+    try { scenarioObj = db.getScenario(scenarioId); } catch {}
+  }
+  if (!soloSceneObj && soloSceneId) {
+    try { soloSceneObj = db.getSoloScene(soloSceneId); } catch {}
   }
 
   const signatureContent = isSignature || (scenarioId === 'signature' && s === (char && char.scenario));
 
-  let vars = {};
-  if (scenarioObj && charId) {
-    const rawCv = scenarioObj.characterVariables || scenarioObj.character_variables;
-    const cvars = typeof rawCv === 'string' ? JSON.parse(rawCv) : rawCv;
-    if (cvars && typeof cvars === 'object' && cvars[charId]) {
-      vars = cvars[charId];
+  const toMap = (obj) => {
+    const m = new Map();
+    if (obj && typeof obj === 'object') {
+      for (const [k, v] of Object.entries(obj)) {
+        if (k) m.set(k.trim().toLowerCase(), String(v == null ? '' : v));
+      }
     }
+    return m;
+  };
+  // Character namespace: character defaults, then scenario-level character vars.
+  const charMap = toMap(char && char.variables);
+  if (scenarioObj && charId) {
+    const block = (scenarioObj.characterVariables !== undefined ? scenarioObj.characterVariables : scenarioObj.character_variables);
+    const parsed = typeof block === 'string' ? (() => { try { return JSON.parse(block); } catch { return {}; } })() : block;
+    const charSpecific = (parsed && typeof parsed === 'object' && parsed[charId]) ? parsed[charId] : {};
+    for (const [k, v] of toMap(charSpecific)) charMap.set(k, v);
   }
 
-  // Fallback to char.variables if scenario doesn't provide them
-  if ((!vars || Object.keys(vars).length === 0) && char && char.variables && typeof char.variables === 'object') {
-    vars = char.variables;
-  }
+  // Persona namespace: persona defaults, then scenario-level persona vars, then
+  // solo-scene-level persona vars (when this is a solo chat).
+  const personaMap = toMap(persona && persona.variables);
+  const applyPersonaBlock = (container) => {
+    if (!container || !personaId) return;
+    const block = container.personaVariables !== undefined ? container.personaVariables : container.persona_variables;
+    const parsed = typeof block === 'string' ? (() => { try { return JSON.parse(block); } catch { return {}; } })() : block;
+    const specific = (parsed && typeof parsed === 'object' && parsed[personaId]) ? parsed[personaId] : {};
+    for (const [k, v] of toMap(specific)) personaMap.set(k, v);
+  };
+  applyPersonaBlock(scenarioObj);
+  applyPersonaBlock(soloSceneObj);
 
-  const varMap = new Map();
-  for (const [k, v] of Object.entries(vars || {})) {
-    if (k) varMap.set(k.trim().toLowerCase(), String(v == null ? '' : v));
-  }
+  // Combined map: persona values first, character values override when a tag
+  // is defined in both namespaces (keeps existing character behavior stable).
+  const varMap = new Map(personaMap);
+  for (const [k, v] of charMap) varMap.set(k, v);
 
   return String(s).replace(/\{\{\s*([\w.-]+)\s*\}\}/gi, (match, key) => {
     const lower = key.toLowerCase();
@@ -1682,10 +1709,12 @@ SCENARIOS (create_scenario / update_scenario / set_scenario_character_variables)
 - title, description (shown in pickers), content — the scene text injected as a chat's opening context.
 - content may contain {{char}}, {{user}} and custom {{tags}}. At chat start every custom {{tag}} is replaced by that character's value.
 - character_variables — per-character values { "<characterId>": { "<tag>": "value" } }. These take precedence over the character's own variables for that scenario.
+- persona_variables — SEPARATE per-persona values { "<personaId>": { "<tag>": "value" } } stored on the scenario. They override that persona's own default variables inside this scenario only. Character and persona maps are kept strictly separate; if both define the same tag, character values win at expansion time.
 
 SOLO SCENES (list_solo_scenes / get_solo_scene / create_solo_scene / update_solo_scene / delete_solo_scene / start_solo_chat):
 - A saved solo scene is a reusable ENVIRONMENT-ONLY opening for solo chats: there is no assigned character, the user is alone, and the AI narrates only the environment until an OOC directive brings in attached saved characters.
-- Fields: title (short evocative name, optional but recommended) and content (the environment description — place, atmosphere, sensory details, situation; actions in *asterisks*; may use {{user}} for the user's persona name). Do NOT assign a character or write dialogue for a character in a solo scene.
+- Fields: title (short evocative name, optional but recommended), content (the environment description — place, atmosphere, sensory details, situation; actions in *asterisks*; may use {{user}} for the user's persona name), and persona_variables — SEPARATE per-persona values { "<personaId>": { "<tag>": "value" } } for this solo scene only. Do NOT assign a character or write dialogue for a character in a solo scene.
+- Persona values for a solo scene override that persona's own defaults while inside that solo scene. Solo scenes have no character variable map — only persona variables.
 - Saved solo scenes appear in the Solo environment launcher, in the Scenarios library under "Saved solo scenes", and are included in exports/imports.
 - start_solo_chat opens a real solo chat from a saved solo_scene_id or from raw content. Use it only when the user wants to start/play now. You cannot navigate the UI for them, so tell them where the new chat is saved.
 - To create one collaboratively: draft the title + environment text, present it, ask for approval/changes, then call create_solo_scene. You may also offer to update an existing saved solo scene.
@@ -1696,8 +1725,9 @@ CHATS (list_chats / read_chat / create_chat / rename_chat / delete_chat):
 - create_chat starts a new character chat (or a group chat via character_ids). Choose an opening: scenario_id of a saved scenario, "signature" for the character's own signature scene, "open" for a blank open scene, or pass scenario_content for a custom opening. start_solo_chat handles solo environment chats.
 - rename_chat changes a conversation title; delete_chat permanently removes a conversation and its branches. Only delete or rename when the user explicitly asks for it.
 
-PERSONAS (create_persona / update_persona / set_active_persona):
+PERSONAS (list_personas / get_persona / create_persona / update_persona / set_persona_variables / set_active_persona):
 - name, description — who the USER plays as. The roleplay model sees name + description. note is private.
+- variables — persona-wide DEFAULT {{tag}} values (map tag -> short value). These are used in any scenario where that persona isn't given a scenario-specific persona value. Scenario/solo-scene persona_variables override these defaults, and are stored separately on the scenario or solo scene.
 
 IMAGES (generate_image / edit_image / apply_image):
 - Characters have a portrait image; characters with posesEnabled can have multiple POSES, each with its own image, that the visual director swaps during chat.
@@ -1806,6 +1836,7 @@ function agentScenarioBrief(s) {
     required_vars: req,
     special_notes: s.specialNotes || '',
     characters_configured: Object.keys(configured),
+    persona_variables_configured: Object.keys(s.personaVariables || {}),
   };
 }
 
@@ -1814,6 +1845,7 @@ function agentSoloSceneBrief(s) {
     id: s.id,
     title: s.title || '',
     content: agentTrim(s.content, 500),
+    persona_variables_configured: Object.keys(s.personaVariables || {}),
     updated_at: s.updatedAt,
   };
 }
@@ -2030,7 +2062,7 @@ function agentToolDefs(cfg, settings = null) {
     { name: 'set_character_variables', description: `Set the character's {{tag}} values. By default MERGES the given map into the existing variables; set replace=true to wipe and replace. Values must be short (a word or number).`, props: { id: { type: 'string' }, variables: { type: 'object' }, replace: { type: 'boolean' } }, req: ['id', 'variables'] },
     { name: 'delete_character', description: 'Permanently delete a character, its chats and its poses. Only after the user explicitly asked for exactly this.', props: { id: { type: 'string' } }, req: ['id'] },
     { name: 'list_scenarios', description: 'List every scenario with id, title, required {{tags}} and which characters have values configured.', props: {} },
-    { name: 'get_scenario', description: 'Full scenario record: title, description, full content, special notes, and the per-character variable values.', props: { id: { type: 'string' } }, req: ['id'] },
+    { name: 'get_scenario', description: 'Full scenario record: title, description, full content, special notes, per-character variable values (characterVariables) and separate per-persona variable values (personaVariables).', props: { id: { type: 'string' } }, req: ['id'] },
     {
       name: 'read_chat',
       description: 'Read a chat conversation. Without chat_id, reads the chat the user currently has open (its id is listed in your context). mode="linear" (default) returns the active branch as a transcript; mode="tree" returns every node with ALL its alternative versions/branches, marking which version is active (*). Long chats are PAGED: each result reports the range shown and next_start — call again with start=<next_start> to keep reading; lower start values reach older content (start=0 is the beginning). limit caps messages (linear) or tree lines (tree) per call (default 20; larger limits give terser previews).',
@@ -2041,23 +2073,27 @@ function agentToolDefs(cfg, settings = null) {
         limit: { type: 'integer', description: 'Max messages (linear) or tree lines (tree) to return per call. Default 20, max 60 (linear) / 400 (tree).' },
       },
     },
-    { name: 'create_scenario', description: `Create a scenario. content is the scene text injected at chat start; special_notes provides newline-separated important details for this scenario only; character_variables optionally seeds per-character values { "<characterId>": { "<tag>": "value" } }.`, props: { title: { type: 'string' }, description: { type: 'string' }, content: { type: 'string' }, special_notes: { type: 'string', description: 'Newline-separated details for this scenario only' }, character_variables: { type: 'object' } }, req: ['title', 'content'] },
-    { name: 'update_scenario', description: `Update title/description/content/special_notes; character_variables REPLACES the whole per-character map (use set_scenario_character_variables to merge instead).`, props: { id: { type: 'string' }, title: { type: 'string' }, description: { type: 'string' }, content: { type: 'string' }, special_notes: { type: 'string' }, character_variables: { type: 'object' } }, req: ['id'] },
-    { name: 'set_scenario_character_variables', description: `Set per-character {{tag}} values on one scenario. MERGES given map for that character; replace=true replaces that character's map only.`, props: { scenario_id: { type: 'string' }, character_id: { type: 'string' }, variables: { type: 'object' }, replace: { type: 'boolean' } }, req: ['scenario_id', 'character_id', 'variables'] },
+    { name: 'create_scenario', description: `Create a scenario. content is the scene text injected at chat start; special_notes provides newline-separated important details for this scenario only; character_variables optionally seeds per-character values { "<characterId>": { "<tag>": "value" } }; persona_variables optionally seeds SEPARATE per-persona values { "<personaId>": { "<tag>": "value" } } for this scenario.`, props: { title: { type: 'string' }, description: { type: 'string' }, content: { type: 'string' }, special_notes: { type: 'string', description: 'Newline-separated details for this scenario only' }, character_variables: { type: 'object' }, persona_variables: { type: 'object' } }, req: ['title', 'content'] },
+    { name: 'update_scenario', description: `Update title/description/content/special_notes; character_variables REPLACES the whole per-character map; persona_variables REPLACES the whole per-persona map (use the per-entity setter tools to merge one entry).`, props: { id: { type: 'string' }, title: { type: 'string' }, description: { type: 'string' }, content: { type: 'string' }, special_notes: { type: 'string' }, character_variables: { type: 'object' }, persona_variables: { type: 'object' } }, req: ['id'] },
+    { name: 'set_scenario_character_variables', description: `Set per-character {{tag}} values on one scenario. MERGES given map for that character; replace=true replaces that character's map only. Stored separately from persona variables.`, props: { scenario_id: { type: 'string' }, character_id: { type: 'string' }, variables: { type: 'object' }, replace: { type: 'boolean' } }, req: ['scenario_id', 'character_id', 'variables'] },
+    { name: 'set_scenario_persona_variables', description: `Set per-persona {{tag}} values on one scenario. Stored in scenario.personaVariables, completely separate from character variables. MERGES given map for that persona; replace=true replaces that persona's map only.`, props: { scenario_id: { type: 'string' }, persona_id: { type: 'string' }, variables: { type: 'object' }, replace: { type: 'boolean' } }, req: ['scenario_id', 'persona_id', 'variables'] },
     { name: 'delete_scenario', description: 'Permanently delete a scenario (chats keep running without it).', props: { id: { type: 'string' } }, req: ['id'] },
     { name: 'list_solo_scenes', description: 'List every saved solo environment scene (environment-only openings with no character) with id, title and a content preview.', props: {} },
-    { name: 'get_solo_scene', description: 'Get one saved solo scene: id, full environment content and timestamps.', props: { id: { type: 'string' } }, req: ['id'] },
-    { name: 'create_solo_scene', description: 'Create a saved solo environment scene for reuse in solo chats. content is the environment-only scene text (place, atmosphere, sensory detail; no character or dialogue; {{user}} allowed). title is a short evocative name. Only after the user approves the scene.', props: { title: { type: 'string' }, content: { type: 'string' } }, req: ['content'] },
-    { name: 'update_solo_scene', description: 'Update an existing saved solo scene title and/or environment content. Only send fields you want to change.', props: { id: { type: 'string' }, title: { type: 'string' }, content: { type: 'string' } }, req: ['id'] },
+    { name: 'get_solo_scene', description: 'Get one saved solo scene: id, full environment content, per-persona variable values (personaVariables) and timestamps.', props: { id: { type: 'string' } }, req: ['id'] },
+    { name: 'create_solo_scene', description: 'Create a saved solo environment scene for reuse in solo chats. content is the environment-only scene text (place, atmosphere, sensory detail; no character or dialogue; {{user}} allowed). title is a short evocative name. persona_variables optionally seeds separate per-persona values { "<personaId>": { "<tag>": "value" } } for this solo scene. Only after the user approves the scene.', props: { title: { type: 'string' }, content: { type: 'string' }, persona_variables: { type: 'object' } }, req: ['content'] },
+    { name: 'update_solo_scene', description: 'Update an existing saved solo scene title, environment content and/or persona_variables map (persona_variables replaces the whole map).', props: { id: { type: 'string' }, title: { type: 'string' }, content: { type: 'string' }, persona_variables: { type: 'object' } }, req: ['id'] },
+    { name: 'set_solo_scene_persona_variables', description: `Set per-persona {{tag}} values on one saved solo scene. Stored in solo_scene.personaVariables; separate from persona defaults and from character variables. MERGES given map for that persona; replace=true replaces that persona's map only.`, props: { solo_scene_id: { type: 'string' }, persona_id: { type: 'string' }, variables: { type: 'object' }, replace: { type: 'boolean' } }, req: ['solo_scene_id', 'persona_id', 'variables'] },
     { name: 'delete_solo_scene', description: 'Permanently delete a saved solo scene. Only after the user explicitly asks for this.', props: { id: { type: 'string' } }, req: ['id'] },
     { name: 'start_solo_chat', description: 'Start a real solo environment chat now, optionally from a saved solo_scene_id or from raw environment content. Returns the created chat id and title. Only when the user wants to begin playing immediately.', props: { solo_scene_id: { type: 'string', description: 'Saved solo scene id to use' }, content: { type: 'string', description: 'Custom environment text when not using a saved scene' }, title: { type: 'string' } } },
     { name: 'list_chats', description: 'List every conversation in the library: single-character, group and solo environment chats, with id, title, owner/kind, scenario, message count, latest preview and updated time.', props: {} },
     { name: 'create_chat', description: 'Create a new chat. For a single character: give character_id and optionally scenario_id ("open", "signature" or a saved scenario id) or scenario_content for a custom opening, plus optional title. For a group chat: give character_ids (2+ ids; character_id may be omitted) with optional scenario_content/title. Returns the new chat record summary.', props: { character_id: { type: 'string' }, character_ids: { type: 'array', description: 'Two or more character ids for a group chat' }, scenario_id: { type: 'string', description: '"open", "signature", or a saved scenario id' }, scenario_content: { type: 'string', description: 'Custom opening scene text' }, title: { type: 'string' } } },
     { name: 'rename_chat', description: 'Rename an existing conversation. Only when the user asks for this or approves a suggested title.', props: { id: { type: 'string' }, title: { type: 'string' } }, req: ['id', 'title'] },
     { name: 'delete_chat', description: 'Permanently delete a conversation and its branches. Only after the user explicitly asks for exactly this chat to be deleted.', props: { id: { type: 'string' } }, req: ['id'] },
-    { name: 'list_personas', description: 'List the user personas ("who you play as"), with the active one marked.', props: {} },
-    { name: 'create_persona', description: 'Create a user persona: name + description (what the roleplay model knows about the user). Does not auto-activate.', props: { name: { type: 'string' }, description: { type: 'string' }, note: { type: 'string' } }, req: ['name', 'description'] },
-    { name: 'update_persona', description: 'Update a persona. description is what the roleplay model sees; note is private.', props: { id: { type: 'string' }, name: { type: 'string' }, description: { type: 'string' }, note: { type: 'string' } }, req: ['id'] },
+    { name: 'list_personas', description: 'List the user personas ("who you play as"), with the active one marked and their default variable values.', props: {} },
+    { name: 'get_persona', description: 'Full persona record: name, description, private note, avatar presence and default persona variable values.', props: { id: { type: 'string' } }, req: ['id'] },
+    { name: 'create_persona', description: 'Create a user persona: name + description (what the roleplay model knows about the user) and optional default variables map. Does not auto-activate.', props: { name: { type: 'string' }, description: { type: 'string' }, note: { type: 'string' }, variables: { type: 'object' } }, req: ['name', 'description'] },
+    { name: 'update_persona', description: 'Update a persona. description is what the roleplay model sees; note is private; variables replaces the persona default variables map.', props: { id: { type: 'string' }, name: { type: 'string' }, description: { type: 'string' }, note: { type: 'string' }, variables: { type: 'object' } }, req: ['id'] },
+    { name: 'set_persona_variables', description: `Set a persona's own DEFAULT {{tag}} values. MERGES by default; replace=true replaces all persona defaults. These are separate from per-scenario/solo-scene persona variables.`, props: { persona_id: { type: 'string' }, variables: { type: 'object' }, replace: { type: 'boolean' } }, req: ['persona_id', 'variables'] },
     { name: 'set_active_persona', description: 'Switch who the user currently plays as.', props: { id: { type: 'string' } }, req: ['id'] },
     { name: 'list_presets', description: `List all roleplay AI presets in the user's library, including their names, providers, models, active status, and writing style / system prompts. Use this to understand how the user wants characters to write and how descriptions and scenes should be formed.`, props: {} },
     { name: 'get_preset', description: `Get full details of a specific AI preset by id, including its full writing instructions / system prompt, provider, model, temperature, and reasoning settings.`, props: { id: { type: 'string', description: 'Preset id' } }, req: ['id'] },
@@ -2417,7 +2453,11 @@ async function runAgentTool(name, args, settings, cfg) {
       agentNeed(args, ['id'], name);
       const s = db.getScenario(args.id);
       if (!s) throw new Error('Scenario not found: ' + args.id);
-      return { ...s, charactersConfigured: Object.keys(s.characterVariables || {}) };
+      return {
+        ...s,
+        charactersConfigured: Object.keys(s.characterVariables || {}),
+        personasConfigured: Object.keys(s.personaVariables || {}),
+      };
     }
 
     case 'read_chat': {
@@ -2430,10 +2470,12 @@ async function runAgentTool(name, args, settings, cfg) {
 
     case 'create_scenario': {
       agentNeed(args, ['title', 'content'], name);
-      let cv = args.character_variables;
+      let cv = args.character_variables !== undefined ? args.character_variables : args.characterVariables;
       if (cv && (typeof cv !== 'object' || Array.isArray(cv))) cv = undefined;
+      let pv = args.persona_variables !== undefined ? args.persona_variables : args.personaVariables;
+      if (pv && (typeof pv !== 'object' || Array.isArray(pv))) pv = undefined;
       const sNotes = String(args.special_notes || args.specialNotes || '');
-      const s = db.createScenario({ title: args.title, description: args.description || '', content: args.content, specialNotes: sNotes, characterVariables: cv || undefined });
+      const s = db.createScenario({ title: args.title, description: args.description || '', content: args.content, specialNotes: sNotes, characterVariables: cv || undefined, personaVariables: pv || undefined });
       db.addAgentChange({ action: `Created scenario "${s.title}"`, entityType: 'scenario', entityId: s.id });
       return { created: agentScenarioBrief(s) };
     }
@@ -2448,6 +2490,9 @@ async function runAgentTool(name, args, settings, cfg) {
         fields.specialNotes = String(args.special_notes !== undefined ? args.special_notes : args.specialNotes);
       }
       if (args.character_variables && typeof args.character_variables === 'object') fields.characterVariables = args.character_variables;
+      if (args.characterVariables && typeof args.characterVariables === 'object') fields.characterVariables = args.characterVariables;
+      const rawP = args.persona_variables !== undefined ? args.persona_variables : args.personaVariables;
+      if (rawP && typeof rawP === 'object') fields.personaVariables = rawP;
       const s = db.updateScenario(args.id, fields);
       if (!s) throw new Error('Scenario not found: ' + args.id);
       db.addAgentChange({ action: `Updated scenario "${s.title}"`, entityType: 'scenario', entityId: s.id });
@@ -2463,6 +2508,20 @@ async function runAgentTool(name, args, settings, cfg) {
       db.updateScenario(args.scenario_id, { characterVariables: cv });
       db.addAgentChange({ action: `Updated scenario variables for character "${args.character_id}"`, entityType: 'scenario', entityId: args.scenario_id });
       return { scenario_id: args.scenario_id, character_id: args.character_id, variables: cv[args.character_id] };
+    }
+
+    case 'set_scenario_persona_variables': {
+      agentNeed(args, ['scenario_id', 'persona_id', 'variables'], name);
+      if (typeof args.variables !== 'object' || !args.variables || Array.isArray(args.variables)) throw new Error('variables must be an object of tag -> short value');
+      const s = db.getScenario(args.scenario_id);
+      if (!s) throw new Error('Scenario not found: ' + args.scenario_id);
+      const p = db.getPersona(args.persona_id);
+      if (!p) throw new Error('Persona not found: ' + args.persona_id);
+      const pv = { ...(s.personaVariables || {}) };
+      pv[args.persona_id] = args.replace ? { ...args.variables } : { ...(pv[args.persona_id] || {}), ...args.variables };
+      db.updateScenario(args.scenario_id, { personaVariables: pv });
+      db.addAgentChange({ action: `Updated scenario persona variables for persona "${p.name}"`, entityType: 'scenario', entityId: args.scenario_id });
+      return { scenario_id: args.scenario_id, persona_id: args.persona_id, personaVariables: pv[args.persona_id] };
     }
 
     case 'delete_scenario': {
@@ -2485,9 +2544,12 @@ async function runAgentTool(name, args, settings, cfg) {
 
     case 'create_solo_scene': {
       agentNeed(args, ['content'], name);
+      const rawPV = args.persona_variables !== undefined ? args.persona_variables : args.personaVariables;
+      const pvars = (rawPV && typeof rawPV === 'object' && !Array.isArray(rawPV)) ? rawPV : {};
       const sc = db.createSoloScene({
         title: args.title || agentDeriveSoloTitle(args.content),
         content: args.content,
+        personaVariables: pvars,
       });
       db.addAgentChange({ action: `Created solo scene "${sc.title}"`, entityType: 'soloScene', entityId: sc.id });
       return { created: sc, note: 'Saved in the Solo environment launcher and Scenarios → Saved solo scenes. Use start_solo_chat to begin it now.' };
@@ -2498,6 +2560,11 @@ async function runAgentTool(name, args, settings, cfg) {
       const fields = {};
       if (args.title !== undefined) fields.title = String(args.title || '');
       if (args.content !== undefined) fields.content = String(args.content || '');
+      const rawPV = args.persona_variables !== undefined ? args.persona_variables : args.personaVariables;
+      if (rawPV !== undefined) {
+        if (!rawPV || typeof rawPV !== 'object' || Array.isArray(rawPV)) throw new Error('persona_variables must be an object of personaId -> variable map');
+        fields.personaVariables = rawPV;
+      }
       const sc = db.updateSoloScene(args.id, fields);
       if (!sc) throw new Error('Solo scene not found: ' + args.id);
       db.addAgentChange({ action: `Updated solo scene "${sc.title}"`, entityType: 'soloScene', entityId: sc.id });
@@ -2510,6 +2577,20 @@ async function runAgentTool(name, args, settings, cfg) {
       db.deleteSoloScene(args.id);
       db.addAgentChange({ action: `Deleted solo scene "${sc ? sc.title : args.id}"`, entityType: 'soloScene', entityId: args.id });
       return { deleted: args.id };
+    }
+
+    case 'set_solo_scene_persona_variables': {
+      agentNeed(args, ['solo_scene_id', 'persona_id', 'variables'], name);
+      if (typeof args.variables !== 'object' || !args.variables || Array.isArray(args.variables)) throw new Error('variables must be an object of tag -> short value');
+      const sc = db.getSoloScene(args.solo_scene_id);
+      if (!sc) throw new Error('Solo scene not found: ' + args.solo_scene_id);
+      const p = db.getPersona(args.persona_id);
+      if (!p) throw new Error('Persona not found: ' + args.persona_id);
+      const pv = { ...(sc.personaVariables || {}) };
+      pv[args.persona_id] = args.replace ? { ...args.variables } : { ...(pv[args.persona_id] || {}), ...args.variables };
+      db.updateSoloScene(args.solo_scene_id, { personaVariables: pv });
+      db.addAgentChange({ action: `Updated solo scene persona variables for "${sc.title || args.solo_scene_id}" and persona "${p.name}"`, entityType: 'soloScene', entityId: args.solo_scene_id });
+      return { solo_scene_id: args.solo_scene_id, persona_id: args.persona_id, personaVariables: pv[args.persona_id] };
     }
 
     case 'start_solo_chat': {
@@ -2595,24 +2676,64 @@ async function runAgentTool(name, args, settings, cfg) {
 
     case 'list_personas': {
       const personas = db.getPersonalities();
-      return { personas: personas.map((pp) => ({ id: pp.id, name: pp.name, active: pp.id === settings.activePersonalityId, description: agentTrim(pp.description, 200) })) };
+      return {
+        personas: personas.map((pp) => ({
+          id: pp.id,
+          name: pp.name,
+          active: pp.id === settings.activePersonalityId,
+          description: agentTrim(pp.description, 200),
+          variables: pp.variables || {},
+        })),
+      };
+    }
+
+    case 'get_persona': {
+      agentNeed(args, ['id'], name);
+      const pp = db.getPersona(args.id);
+      if (!pp) throw new Error('Persona not found: ' + args.id);
+      return {
+        id: pp.id,
+        name: pp.name,
+        active: pp.id === settings.activePersonalityId,
+        description: pp.description || '',
+        note: pp.note || '',
+        variables: pp.variables || {},
+        has_avatar: !!(pp.avatar || pp.image),
+      };
     }
 
     case 'create_persona': {
       agentNeed(args, ['name', 'description'], name);
-      const pp = db.createPersona({ name: args.name, description: args.description, note: args.note || '' });
+      let vars = args.variables;
+      if (vars !== undefined && (!vars || typeof vars !== 'object' || Array.isArray(vars))) throw new Error('variables must be an object of tag -> value');
+      const pp = db.createPersona({ name: args.name, description: args.description, note: args.note || '', variables: vars || {} });
       db.addAgentChange({ action: `Created persona "${pp.name}"`, entityType: 'persona', entityId: pp.id });
-      return { created: { id: pp.id, name: pp.name }, note: 'use set_active_persona to make it current' };
+      return { created: { id: pp.id, name: pp.name, variables: pp.variables || {} }, note: 'use set_active_persona to make it current' };
     }
 
     case 'update_persona': {
       agentNeed(args, ['id'], name);
       const fields = {};
       for (const k of ['name', 'description', 'note']) if (args[k] !== undefined && args[k] !== null) fields[k] = String(args[k]);
+      if (args.variables !== undefined) {
+        if (!args.variables || typeof args.variables !== 'object' || Array.isArray(args.variables)) throw new Error('variables must be an object of tag -> value');
+        fields.variables = args.variables;
+      }
       const pp = db.updatePersona(args.id, fields);
       if (!pp) throw new Error('Persona not found: ' + args.id);
       db.addAgentChange({ action: `Updated persona "${pp.name}"`, entityType: 'persona', entityId: pp.id });
-      return { updated: { id: pp.id, name: pp.name }, changed: Object.keys(fields) };
+      return { updated: { id: pp.id, name: pp.name, variables: pp.variables || {} }, changed: Object.keys(fields) };
+    }
+
+    case 'set_persona_variables': {
+      agentNeed(args, ['persona_id', 'variables'], name);
+      if (!args.variables || typeof args.variables !== 'object' || Array.isArray(args.variables)) throw new Error('variables must be an object of tag -> value');
+      const pp = db.getPersona(args.persona_id);
+      if (!pp) throw new Error('Persona not found: ' + args.persona_id);
+      const merged = args.replace ? { ...args.variables } : { ...(pp.variables || {}), ...args.variables };
+      db.updatePersona(args.persona_id, { variables: merged });
+      db.addAgentChange({ action: `Updated default variables for persona "${pp.name}"`, entityType: 'persona', entityId: pp.id });
+      return { persona_id: pp.id, variables: merged };
     }
 
     case 'set_active_persona': {
@@ -3218,6 +3339,9 @@ function buildAgentSystem(settings, activeChatId) {
 
   const ctx = ['## Current site state (live snapshot)'];
   ctx.push(`- The user plays as: ${persona ? `"${persona.name}" — ${agentTrim(persona.description, 300)}` : 'no persona set (they play an unnamed "user")'}`);
+  if (persona && persona.variables && Object.keys(persona.variables).length) {
+    ctx.push(`  Persona default variables: ${Object.entries(persona.variables).map(([k, v]) => `${k}=${v}`).join(', ')}`);
+  }
   if (activeChatId) {
     const ac = db.getChat(activeChatId);
     if (ac) {
@@ -3268,12 +3392,12 @@ function buildAgentSystem(settings, activeChatId) {
   for (const s of scenes) {
     const brief = agentScenarioBrief(s);
     const cvk = Object.keys(s.characterVariables || {});
-    ctx.push(`  - ${brief.id} | ${brief.title} | vars required: ${brief.required_vars.join(', ') || '—'} | values configured for: ${cvk.join(', ') || '—'}`);
+    ctx.push(`  - ${brief.id} | ${brief.title} | vars required: ${brief.required_vars.join(', ') || '—'} | character values for: ${cvk.join(', ') || '—'} | persona values for: ${(brief.persona_variables_configured || []).join(', ') || '—'}`);
   }
   const soloScenes = db.getSoloScenes();
   ctx.push(`- Saved solo scenes (${soloScenes.length}):`);
   for (const sc of soloScenes) {
-    ctx.push(`  - ${sc.id} | ${sc.title || agentDeriveSoloTitle(sc.content)} | ${agentTrim(sc.content, 140)}`);
+    ctx.push(`  - ${sc.id} | ${sc.title || agentDeriveSoloTitle(sc.content)} | persona vars for: ${Object.keys(sc.personaVariables || {}).join(', ') || '—'} | ${agentTrim(sc.content, 140)}`);
   }
   const chatEntries = agentAllChatEntries().sort((a, b) => (b.chat.updatedAt || 0) - (a.chat.updatedAt || 0));
   ctx.push(`- Conversations (${chatEntries.length} total — use list_chats for all):`);
@@ -3971,6 +4095,7 @@ function parseOpeningGeneration(text, characters) {
         accessMode: 'all',
         characterIds: [],
         characterVariables: body.characterVariables || body.character_variables || {},
+        personaVariables: body.personaVariables || body.persona_variables || {},
       });
       return send(res, 201, sc);
     } catch (e) {
@@ -3996,7 +4121,11 @@ function parseOpeningGeneration(text, characters) {
   }
   if (req.method === 'POST' && p === '/api/solo-scenes') {
     try {
-      const sc = db.createSoloScene({ title: body.title || '', content: body.content || '' });
+      const sc = db.createSoloScene({
+        title: body.title || '',
+        content: body.content || '',
+        personaVariables: body.personaVariables || body.persona_variables || {},
+      });
       return send(res, 201, sc);
     } catch (e) { return send(res, 400, { error: e.message }); }
   }

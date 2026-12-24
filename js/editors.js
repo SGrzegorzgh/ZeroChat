@@ -387,9 +387,12 @@ export function openScenarioEditor(scenarioId = null) {
   if (scenarioId && !existing) { toast('Scenario not found', 'error'); return; }
   const draft = {
     characterVariables: JSON.parse(JSON.stringify(existing?.characterVariables || {})),
+    personaVariables: JSON.parse(JSON.stringify(existing?.personaVariables || {})),
   };
   const chars = regularCharacters();
+  const personas = state.personalities || [];
   let varsCharId = chars[0]?.id || null;
+  let varsPersonaId = personas.find((p) => p.id === state.settings.activePersonalityId)?.id || personas[0]?.id || null;
 
   const body = `<div class="editor">
     <div class="editor-tabs" role="tablist">
@@ -417,18 +420,41 @@ export function openScenarioEditor(scenarioId = null) {
       </div>
     </div>
     <div class="editor-pane hidden" data-sc-pane="vars">
-      ${chars.length ? `
-        <div class="field">
-          <label for="sc-var-char">Configure values for</label>
-          <select id="sc-var-char">${chars.map((c) => `<option value="${esc(c.id)}" ${c.id === varsCharId ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select>
-          <p class="field-hint">Values are stored per character on this scenario and override that character's own defaults.</p>
-        </div>
-        <div id="sc-vars-list" class="var-rows"></div>` : `<div class="empty-inline">Create a character first to configure scenario variables for them.</div>`}
+      <div class="vars-split">
+        <section class="vars-section">
+          <div class="vars-section-head">
+            <span class="vars-section-kind">${icon('masks')} Character values</span>
+            <span class="muted-count">scenario.characterVariables</span>
+          </div>
+          <p class="field-hint">Values for each character in this scenario. Stored separately from persona values and overriding that character's own defaults.</p>
+          ${chars.length ? `
+            <div class="field">
+              <label for="sc-var-char">Character</label>
+              <select id="sc-var-char">${chars.map((c) => `<option value="${esc(c.id)}" ${c.id === varsCharId ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select>
+            </div>
+            <div id="sc-vars-list" class="var-rows"></div>` : `<div class="empty-inline">Create a character first to configure scenario variables for them.</div>`}
+        </section>
+        <section class="vars-section persona-vars-section">
+          <div class="vars-section-head">
+            <span class="vars-section-kind">${icon('user')} Persona values</span>
+            <span class="muted-count">scenario.personaVariables</span>
+          </div>
+          <p class="field-hint">Values for each persona in this scenario. Kept separate from character values — the same persona can have different values in every scenario.</p>
+          ${personas.length ? `
+            <div class="field">
+              <label for="sc-var-persona">Persona</label>
+              <select id="sc-var-persona">${personas.map((p) => `<option value="${esc(p.id)}" ${p.id === varsPersonaId ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select>
+            </div>
+            <div id="sc-persona-vars-list" class="var-rows"></div>` : `<div class="empty-inline">Create a persona first to configure scenario variables for them.</div>`}
+        </section>
+      </div>
     </div>
     <div class="editor-pane hidden" data-sc-pane="preview">
       <div class="preview-toolbar">
         <span class="preview-label">Preview with character</span>
         ${chars.length ? `<select id="sc-preview-char">${chars.map((c) => `<option value="${esc(c.id)}" ${c.id === varsCharId ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select>` : ''}
+        <span class="preview-label">and persona</span>
+        ${personas.length ? `<select id="sc-preview-persona">${personas.map((p) => `<option value="${esc(p.id)}" ${p.id === varsPersonaId ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select>` : ''}
       </div>
       <div class="preview-panel" id="sc-preview"></div>
     </div>
@@ -444,16 +470,17 @@ export function openScenarioEditor(scenarioId = null) {
 
   openModal({
     title: existing ? 'Edit scenario' : 'New scenario',
-    subtitle: existing ? 'Refine the scene, its special notes and per-character variables.' : 'Write a reusable place to start stories from.',
+    subtitle: existing ? 'Refine the scene, its special notes and per-character / per-persona variables.' : 'Write a reusable place to start stories from.',
     body, footer, size: 'lg', sheet: true,
     onMount({ el, close }) {
       const q = (sel) => el.querySelector(sel);
       const title = q('#sc-title'), desc = q('#sc-desc'), content = q('#sc-content'), notes = q('#sc-notes');
       const varsList = q('#sc-vars-list');
+      const personaVarsList = q('#sc-persona-vars-list');
       const previewEl = q('#sc-preview');
 
       const requiredVars = () => scenarioRequiredVars(content.value);
-      const renderVars = () => {
+      const renderCharVars = () => {
         if (!varsList || !varsCharId) return;
         const vars = requiredVars();
         if (!vars.length) {
@@ -470,12 +497,33 @@ export function openScenarioEditor(scenarioId = null) {
           </div>`;
         }).join('');
       };
+      const renderPersonaVars = () => {
+        if (!personaVarsList || !varsPersonaId) return;
+        const vars = requiredVars();
+        if (!vars.length) {
+          personaVarsList.innerHTML = `<div class="empty-inline">Add custom <code>{{tags}}</code> to the opening scene to configure persona values here.</div>`;
+          return;
+        }
+        const current = draft.personaVariables[varsPersonaId] || {};
+        personaVarsList.innerHTML = vars.map((tag) => {
+          const val = String(current[tag] ?? '');
+          return `<div class="var-row">
+            <code class="var-tag persona-tag">{{${esc(tag)}}}</code>
+            <span class="var-eq">=</span>
+            <input type="text" data-sc-pvar="${esc(tag)}" placeholder="Value for this persona…" value="${esc(val)}" autocomplete="off">
+          </div>`;
+        }).join('');
+      };
+      const renderVars = () => { renderCharVars(); renderPersonaVars(); };
       const renderPreviewPane = () => {
         if (!previewEl) return;
+        const personaObj = personas.find((p) => p.id === varsPersonaId);
         previewEl.innerHTML = renderPreview(content.value, {
           characterId: varsCharId,
-          scenarioOrId: { characterVariables: draft.characterVariables },
+          personaId: varsPersonaId,
+          scenarioObj: { characterVariables: draft.characterVariables, personaVariables: draft.personaVariables },
           charName: findCharacter(varsCharId)?.name || undefined,
+          personaName: personaObj?.name || undefined,
         });
         const notesArr = notes.value.split('\n').map((l) => l.trim()).filter(Boolean);
         if (notesArr.length) {
@@ -492,11 +540,21 @@ export function openScenarioEditor(scenarioId = null) {
       q('#sc-var-char')?.addEventListener('change', (e) => {
         varsCharId = e.target.value;
         const pv = q('#sc-preview-char'); if (pv) pv.value = varsCharId;
-        renderVars();
+        renderCharVars();
+      });
+      q('#sc-var-persona')?.addEventListener('change', (e) => {
+        varsPersonaId = e.target.value;
+        const pv = q('#sc-preview-persona'); if (pv) pv.value = varsPersonaId;
+        renderPersonaVars();
       });
       q('#sc-preview-char')?.addEventListener('change', (e) => {
         varsCharId = e.target.value;
         const vs = q('#sc-var-char'); if (vs) vs.value = varsCharId;
+        renderPreviewPane();
+      });
+      q('#sc-preview-persona')?.addEventListener('change', (e) => {
+        varsPersonaId = e.target.value;
+        const vs = q('#sc-var-persona'); if (vs) vs.value = varsPersonaId;
         renderPreviewPane();
       });
       varsList?.addEventListener('input', (e) => {
@@ -505,6 +563,13 @@ export function openScenarioEditor(scenarioId = null) {
         const tag = inp.dataset.scVar;
         if (!draft.characterVariables[varsCharId]) draft.characterVariables[varsCharId] = {};
         draft.characterVariables[varsCharId][tag] = inp.value;
+      });
+      personaVarsList?.addEventListener('input', (e) => {
+        const inp = e.target.closest('[data-sc-pvar]');
+        if (!inp || !varsPersonaId) return;
+        const tag = inp.dataset.scPvar;
+        if (!draft.personaVariables[varsPersonaId]) draft.personaVariables[varsPersonaId] = {};
+        draft.personaVariables[varsPersonaId][tag] = inp.value;
       });
       content.addEventListener('input', () => {
         if (!el.querySelector('[data-sc-pane="vars"]').classList.contains('hidden')) renderVars();
@@ -522,7 +587,9 @@ export function openScenarioEditor(scenarioId = null) {
         try {
           await saveScenario(existing?.id || null, {
             title: t, description: desc.value.trim(), content: c,
-            specialNotes: notes.value, characterVariables: draft.characterVariables,
+            specialNotes: notes.value,
+            characterVariables: draft.characterVariables,
+            personaVariables: draft.personaVariables,
           });
           close();
           toast(existing ? 'Scenario saved' : 'Scenario created', 'success');
@@ -545,7 +612,11 @@ export function openScenarioEditor(scenarioId = null) {
 export function openPersonaEditor(personaId = null) {
   const existing = personaId ? state.personalities.find((p) => p.id === personaId) : null;
   if (personaId && !existing) { toast('Persona not found', 'error'); return; }
-  const draft = { avatar: existing?.avatar || null, image: existing?.image || null };
+  const draft = {
+    avatar: existing?.avatar || null,
+    image: existing?.image || null,
+    vars: Object.entries(existing?.variables || {}).map(([key, value]) => ({ key, value: String(value ?? '') })),
+  };
   const active = existing && existing.id === state.settings.activePersonalityId;
   const body = `<div class="editor">
     <div class="avatar-editor">
@@ -572,7 +643,15 @@ export function openPersonaEditor(personaId = null) {
       <label for="pf-note">Short note <span class="optional">Shown in pickers</span></label>
       <input id="pf-note" type="text" placeholder="A few words about this persona" value="${esc(existing?.note || '')}" autocomplete="off">
     </div>
-    <label class="check-line"><input type="checkbox" id="pf-active" ${active || !existing ? 'checked' : ''}> <span>Use this persona as active in chats</span></label>
+    <div class="field-head-row">
+      <div>
+        <div class="field-label">Persona variables <span class="optional">Defaults for this persona</span></div>
+        <p class="field-hint">Fallback <code>{{tag}}</code> values for this persona across every scenario. Each scenario and each saved solo scene has its own separate persona-variable values that override these here.</p>
+      </div>
+      <button type="button" class="btn btn-soft btn-sm" id="pf-add-var">${icon('plus')} Add variable</button>
+    </div>
+    <div id="pf-vars-list" class="var-rows"></div>
+    <label class="check-line" style="margin-top:14px"><input type="checkbox" id="pf-active" ${active || !existing ? 'checked' : ''}> <span>Use this persona as active in chats</span></label>
   </div>`;
   const footer = `<div class="foot-left">
       ${existing ? `<button type="button" class="btn btn-ghost btn-sm" id="pf-export">${icon('download')} Export</button>
@@ -593,6 +672,38 @@ export function openPersonaEditor(personaId = null) {
       };
       name.addEventListener('input', refresh);
       refresh();
+      const pfVarsList = q('#pf-vars-list');
+      const renderPfVars = () => {
+        if (!pfVarsList) return;
+        pfVarsList.innerHTML = draft.vars.length ? draft.vars.map((v, i) => `
+          <div class="var-row" data-pf-var-row="${i}">
+            <input type="text" class="var-key" placeholder="tag" value="${esc(v.key)}" aria-label="Persona variable name" autocomplete="off" spellcheck="false">
+            <span class="var-eq">=</span>
+            <input type="text" class="var-val" placeholder="default value" value="${esc(v.value)}" aria-label="Persona variable value" autocomplete="off">
+            <button type="button" class="icon-btn tiny danger-hover" data-pf-var-remove="${i}" title="Remove variable" aria-label="Remove variable">${icon('x')}</button>
+          </div>`).join('') : `<div class="empty-inline">No persona defaults yet. Add <code>{{tag}}</code> values here, or set persona-specific values inside each scenario or solo scene.</div>`;
+      };
+      renderPfVars();
+      pfVarsList?.addEventListener('input', (e) => {
+        const row = e.target.closest('[data-pf-var-row]');
+        if (!row) return;
+        const i = Number(row.dataset.pfVarRow);
+        if (!draft.vars[i]) return;
+        if (e.target.classList.contains('var-key')) draft.vars[i].key = e.target.value;
+        if (e.target.classList.contains('var-val')) draft.vars[i].value = e.target.value;
+      });
+      pfVarsList?.addEventListener('click', (e) => {
+        const b = e.target.closest('[data-pf-var-remove]');
+        if (!b) return;
+        draft.vars.splice(Number(b.dataset.pfVarRemove), 1);
+        renderPfVars();
+      });
+      q('#pf-add-var')?.addEventListener('click', () => {
+        draft.vars.push({ key: '', value: '' });
+        renderPfVars();
+        const rows = pfVarsList.querySelectorAll('.var-row');
+        rows[rows.length - 1]?.querySelector('.var-key')?.focus();
+      });
       q('#pf-upload').addEventListener('click', () => q('#pf-file').click());
       q('#pf-remove').addEventListener('click', () => { draft.avatar = null; draft.image = null; refresh(); });
       q('#pf-file').addEventListener('change', async (e) => {
@@ -608,10 +719,15 @@ export function openPersonaEditor(personaId = null) {
         const n = name.value.trim();
         if (!n) { toast('Give the persona a name', 'warn'); name.focus(); return; }
         const btn = q('#pf-save'); btn.disabled = true;
+        const variables = {};
+        for (const v of draft.vars) {
+          const k = String(v.key || '').trim();
+          if (k) variables[k] = String(v.value ?? '');
+        }
         try {
           const res = await savePersona(existing?.id || null, {
             name: n, description: q('#pf-desc').value, note: q('#pf-note').value,
-            avatar: draft.avatar, image: draft.image,
+            avatar: draft.avatar, image: draft.image, variables,
           });
           const id = existing?.id || res.id || state.personalities[state.personalities.length - 1]?.id;
           if (q('#pf-active').checked && id) await updateSettings({ activePersonalityId: id });

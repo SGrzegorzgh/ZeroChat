@@ -168,6 +168,8 @@ Characters support multiple poses (`poses` table) containing an image and descri
   - Selected by default in the scenario picker modal (`#modal-pick-scenario`).
 - **Global Scenarios**:
   - Shared across characters, supporting custom `{{tag}}` variable substitution matrices and special notes.
+  - **Per-persona variables**: each scenario stores a separate `persona_variables` map (`{ personaId: { tag: value } }`) alongside `character_variables`. Personas also have their own default `variables`; scenario persona values override persona defaults, and character values win if a tag exists in both namespaces.
+  - **Saved solo scenes** store their own `persona_variables` map for per-solo-scene persona values (no character map).
 - **Variable Expansion**:
   - Handled via `expandPromptMacros` across all generation routes (`/messages`, `/generate`, `/generate-scenario`, `/generate-group-scenario`, `/assist-scenario`, `/ai-edit`).
   - Supports common aliases: `{{char}}`, `{{character}}`, `{{bot}}`, `{{char_name}}`, `{{user}}`, `{{persona}}`, `{{user_name}}`.
@@ -180,10 +182,10 @@ Long-running assistant conversation stored in `agent_messages` (persisted thread
 - **Tools**:
   - `site_overview`, `list_characters`, `get_character`, `create_character`, `update_character`, `set_character_variables`, `delete_character`.
   - `set_signature_scenario`: Dedicated tool for managing character signature opening scenes.
-  - `list_scenarios`, `get_scenario`, `create_scenario`, `update_scenario`, `set_scenario_character_variables`, `delete_scenario`.
-  - `list_solo_scenes`, `get_solo_scene`, `create_solo_scene`, `update_solo_scene`, `delete_solo_scene`, `start_solo_chat`: Manage saved environment-only scenes and launch solo chats directly.
+  - `list_scenarios`, `get_scenario`, `create_scenario`, `update_scenario`, `set_scenario_character_variables`, `set_scenario_persona_variables`, `delete_scenario`.
+  - `list_solo_scenes`, `get_solo_scene`, `create_solo_scene`, `update_solo_scene`, `set_solo_scene_persona_variables`, `delete_solo_scene`, `start_solo_chat`: Manage saved environment-only scenes (including per-persona variables) and launch solo chats directly.
   - `list_chats`, `create_chat`, `rename_chat`, `delete_chat`: Inspect conversations and start/rename/delete single-character, group or solo chats.
-  - `list_personas`, `create_persona`, `update_persona`, `set_active_persona`.
+  - `list_personas`, `get_persona`, `create_persona`, `update_persona`, `set_persona_variables`, `set_active_persona`.
   - `list_presets`, `get_preset`, `create_preset`, `update_preset`, `delete_preset`, `set_active_preset`.
   - `list_poses`, `create_pose`, `update_pose`, `set_default_pose`, `delete_pose`.
   - `read_chat`: Reads open chat or specified `chat_id` in `linear` (transcript) or `tree` (branches) modes with pagination (`start`/`limit`); identifies solo/group chats and includes solo environment text.

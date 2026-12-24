@@ -280,7 +280,7 @@ function nodeHtml(n, chat, p) {
   const pose = (!isEnvSpeaker && speaker.posesEnabled && n.poseId) ? getPose(speaker.id, n.poseId) : null;
   const avatarSrc = poseThumb(pose) || null;
   const speakerBadge = multi && !isEnvSpeaker ? `<div class="speaker-badge">${esc(speaker.name)}</div>` : '';
-  const content = isEnvSpeaker ? n.content : expandTags(n.content, speaker.id, chat.scenarioId || chat, null, { charName: speaker.name });
+  const content = expandTags(n.content, isEnvSpeaker ? chat.characterId : speaker.id, chat.scenarioId || chat, null, { charName: speaker.name });
   const body = editing ? editBoxHtml(n) : `<div class="bubble char-bubble">${speakerBadge}<div class="rich-text">${md(content)}</div></div>`;
   const poseChip = pose ? `<span class="pose-chip" title="Pose on screen">${icon('image')} ${esc(pose.name)}</span>` : '';
   const envLabel = isEnvSpeaker ? `<span class="speaker-label env-label">${icon('env')} Environment</span>` : '';

@@ -91,7 +91,8 @@ CREATE TABLE IF NOT EXISTS personalities (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL,
   description TEXT DEFAULT '',
-  note TEXT DEFAULT ''
+  note TEXT DEFAULT '',
+  variables TEXT DEFAULT '{}'
 );
 CREATE TABLE IF NOT EXISTS settings (
   key TEXT PRIMARY KEY,
@@ -105,6 +106,7 @@ CREATE TABLE IF NOT EXISTS scenarios (
   access_mode TEXT DEFAULT 'all',
   character_ids TEXT DEFAULT '[]',
   character_variables TEXT DEFAULT '{}',
+  persona_variables TEXT DEFAULT '{}',
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );
@@ -112,6 +114,7 @@ CREATE TABLE IF NOT EXISTS solo_scenes (
   id TEXT PRIMARY KEY,
   title TEXT NOT NULL DEFAULT '',
   content TEXT NOT NULL,
+  persona_variables TEXT DEFAULT '{}',
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );
@@ -143,11 +146,13 @@ ensureColumn('characters', 'note', "TEXT DEFAULT ''");
 ensureColumn('characters', 'variables', "TEXT DEFAULT '{}'");
 ensureColumn('characters', 'poses_enabled', 'INTEGER DEFAULT 0');
 ensureColumn('personalities', 'image', 'TEXT');
+ensureColumn('personalities', 'variables', "TEXT DEFAULT '{}'");
 ensureColumn('chats', 'tree', 'TEXT');
 ensureColumn('chats', 'pose_id', 'TEXT');
 ensureColumn('chats', 'scenario_id', 'TEXT');
 ensureColumn('scenarios', 'character_variables', "TEXT DEFAULT '{}'");
 ensureColumn('scenarios', 'special_notes', "TEXT DEFAULT ''");
+ensureColumn('scenarios', 'persona_variables', "TEXT DEFAULT '{}'");
 ensureColumn('poses', 'thumb', 'TEXT');
 
 db.exec(`
@@ -162,7 +167,9 @@ CREATE TABLE IF NOT EXISTS agent_session_changes (
 ensureColumn('agent_session_changes', 'message_id', 'INTEGER DEFAULT 0');
 ensureColumn('chats', 'character_ids', "TEXT DEFAULT '[]'");
 ensureColumn('chats', 'auto_titled', 'INTEGER DEFAULT 0');
+ensureColumn('chats', 'solo_scene_id', 'TEXT');
 ensureColumn('characters', 'is_environment', 'INTEGER DEFAULT 0');
+ensureColumn('solo_scenes', 'persona_variables', "TEXT DEFAULT '{}'");
 
 db.exec(`
 CREATE TABLE IF NOT EXISTS agent_messages (
@@ -684,21 +691,36 @@ function updateSettings(patch) {
   return getSettings();
 }
 
+function shapePersona(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    name: row.name,
+    description: row.description || '',
+    note: row.note || '',
+    avatar: row.avatar || null,
+    image: row.image || null,
+    variables: safeParse(row.variables, {}),
+  };
+}
+
 function getPersonalities() {
-  return db.prepare('SELECT id, name, description, note, avatar, image FROM personalities ORDER BY rowid').all();
+  return db.prepare('SELECT id, name, description, note, avatar, image, variables FROM personalities ORDER BY rowid').all().map(shapePersona);
 }
 
 function getPersona(id) {
-  return db.prepare('SELECT id, name, description, note, avatar, image FROM personalities WHERE id = ?').get(id) || null;
+  const row = db.prepare('SELECT id, name, description, note, avatar, image, variables FROM personalities WHERE id = ?').get(id);
+  return row ? shapePersona(row) : null;
 }
 
-function createPersona({ name, description, note, avatar, image }) {
+function createPersona({ name, description, note, avatar, image, variables }) {
   const p = { id: uid(), name: String(name || 'Unnamed').slice(0, 80), description: String(description || ''), note: String(note || ''), avatar: avatar || null, image: image || null };
-  db.prepare('INSERT INTO personalities (id, name, description, note, avatar, image) VALUES (?,?,?,?,?,?)').run(p.id, p.name, p.description, p.note, p.avatar, p.image);
-  return p;
+  const vars = (variables && typeof variables === 'object') ? JSON.stringify(variables) : (typeof variables === 'string' ? variables : '{}');
+  db.prepare('INSERT INTO personalities (id, name, description, note, avatar, image, variables) VALUES (?,?,?,?,?,?,?)').run(p.id, p.name, p.description, p.note, p.avatar, p.image, vars);
+  return getPersona(p.id);
 }
 
-function updatePersona(id, { name, description, note, avatar, image }) {
+function updatePersona(id, { name, description, note, avatar, image, variables }) {
   const p = db.prepare('SELECT id FROM personalities WHERE id = ?').get(id);
   if (!p) return null;
   if (name !== undefined) db.prepare('UPDATE personalities SET name = ? WHERE id = ?').run(String(name).slice(0, 80), id);
@@ -706,7 +728,11 @@ function updatePersona(id, { name, description, note, avatar, image }) {
   if (note !== undefined) db.prepare('UPDATE personalities SET note = ? WHERE id = ?').run(String(note), id);
   if (avatar !== undefined) db.prepare('UPDATE personalities SET avatar = ? WHERE id = ?').run(avatar || null, id);
   if (image !== undefined) db.prepare('UPDATE personalities SET image = ? WHERE id = ?').run(image || null, id);
-  return db.prepare('SELECT id, name, description, note, avatar, image FROM personalities WHERE id = ?').get(id);
+  if (variables !== undefined) {
+    const vars = (variables && typeof variables === 'object') ? JSON.stringify(variables) : (typeof variables === 'string' ? variables : '{}');
+    db.prepare('UPDATE personalities SET variables = ? WHERE id = ?').run(vars, id);
+  }
+  return getPersona(id);
 }
 
 function deletePersona(id) {
@@ -767,6 +793,7 @@ function shapeChat(ch) {
     characterIds: safeParse(ch.character_ids, []),
     autoTitled: !!ch.auto_titled,
     scenarioId: ch.scenario_id || null,
+    soloSceneId: ch.solo_scene_id || null,
     scenarioTitle: scTitle,
     title: ch.title,
     createdAt: ch.created_at,
@@ -791,6 +818,7 @@ function shapeScenario(row) {
     accessMode: row.access_mode || 'all',
     characterIds: safeParse(row.character_ids, []),
     characterVariables: safeParse(row.character_variables, {}),
+    personaVariables: safeParse(row.persona_variables, {}),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -810,18 +838,20 @@ function getScenario(id) {
   return shapeScenario(row);
 }
 
-function createScenario({ title, description, content, specialNotes, special_notes, accessMode, characterIds, characterVariables, character_variables }) {
+function createScenario({ title, description, content, specialNotes, special_notes, accessMode, characterIds, characterVariables, character_variables, personaVariables, persona_variables }) {
   const id = 'sc-' + uid();
   const now = Date.now();
   const mode = ['all', 'whitelist', 'blacklist'].includes(accessMode) ? accessMode : 'all';
   const cids = Array.isArray(characterIds) ? JSON.stringify(characterIds) : (typeof characterIds === 'string' ? characterIds : '[]');
   const rawVars = characterVariables !== undefined ? characterVariables : character_variables;
   const cvars = (rawVars && typeof rawVars === 'object') ? JSON.stringify(rawVars) : (typeof rawVars === 'string' ? rawVars : '{}');
+  const rawPVars = personaVariables !== undefined ? personaVariables : persona_variables;
+  const pvars = (rawPVars && typeof rawPVars === 'object') ? JSON.stringify(rawPVars) : (typeof rawPVars === 'string' ? rawPVars : '{}');
   const sNotes = String(specialNotes !== undefined ? specialNotes : (special_notes || ''));
   db.prepare(`
-    INSERT INTO scenarios (id, title, description, content, special_notes, access_mode, character_ids, character_variables, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `).run(id, String(title || 'Untitled scenario').slice(0, 120), String(description || ''), String(content || ''), sNotes, mode, cids, cvars, now, now);
+    INSERT INTO scenarios (id, title, description, content, special_notes, access_mode, character_ids, character_variables, persona_variables, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(id, String(title || 'Untitled scenario').slice(0, 120), String(description || ''), String(content || ''), sNotes, mode, cids, cvars, pvars, now, now);
   return getScenario(id);
 }
 
@@ -849,6 +879,11 @@ function updateScenario(id, fields) {
     const cvars = (rawVars && typeof rawVars === 'object') ? JSON.stringify(rawVars) : (typeof rawVars === 'string' ? rawVars : '{}');
     sets.push('character_variables = ?'); vals.push(cvars);
   }
+  if (fields.personaVariables !== undefined || fields.persona_variables !== undefined) {
+    const rawVars = fields.personaVariables !== undefined ? fields.personaVariables : fields.persona_variables;
+    const pvars = (rawVars && typeof rawVars === 'object') ? JSON.stringify(rawVars) : (typeof rawVars === 'string' ? rawVars : '{}');
+    sets.push('persona_variables = ?'); vals.push(pvars);
+  }
   if (sets.length) {
     sets.push('updated_at = ?');
     vals.push(Date.now());
@@ -872,6 +907,7 @@ function shapeSoloScene(row) {
     id: row.id,
     title: row.title || '',
     content: row.content || '',
+    personaVariables: safeParse(row.persona_variables, {}),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -886,13 +922,15 @@ function getSoloScene(id) {
   return shapeSoloScene(row);
 }
 
-function createSoloScene({ title, content }) {
+function createSoloScene({ title, content, personaVariables, persona_variables }) {
   const text = String(content || '').trim();
   if (!text) throw new Error('Describe the environment first');
+  const rawPVars = personaVariables !== undefined ? personaVariables : persona_variables;
+  const pvars = (rawPVars && typeof rawPVars === 'object') ? JSON.stringify(rawPVars) : (typeof rawPVars === 'string' ? rawPVars : '{}');
   const id = 'solo-' + uid();
   const now = Date.now();
-  db.prepare('INSERT INTO solo_scenes (id, title, content, created_at, updated_at) VALUES (?,?,?,?,?)')
-    .run(id, String(title || '').trim().slice(0, 120), text, now, now);
+  db.prepare('INSERT INTO solo_scenes (id, title, content, persona_variables, created_at, updated_at) VALUES (?,?,?,?,?,?)')
+    .run(id, String(title || '').trim().slice(0, 120), text, pvars, now, now);
   return getSoloScene(id);
 }
 
@@ -906,6 +944,11 @@ function updateSoloScene(id, fields = {}) {
     const text = String(fields.content || '').trim();
     if (!text) throw new Error('Describe the environment first');
     sets.push('content = ?'); vals.push(text);
+  }
+  if (fields.personaVariables !== undefined || fields.persona_variables !== undefined) {
+    const rawPVars = fields.personaVariables !== undefined ? fields.personaVariables : fields.persona_variables;
+    const pvars = (rawPVars && typeof rawPVars === 'object') ? JSON.stringify(rawPVars) : (typeof rawPVars === 'string' ? rawPVars : '{}');
+    sets.push('persona_variables = ?'); vals.push(pvars);
   }
   if (!sets.length) return getSoloScene(id);
   sets.push('updated_at = ?'); vals.push(Date.now()); vals.push(id);
@@ -985,6 +1028,7 @@ function createChatInternal(characterId, scenarioId = null, initialScenarioConte
   let sc = null;
   let scenarioContent = '';
   let presetTitle = '';
+  let soloSceneId = null;
   if (initialScenarioContent && typeof initialScenarioContent === 'object') {
     if (!initialMessages && Array.isArray(initialScenarioContent.messages)) {
       initialMessages = initialScenarioContent.messages;
@@ -994,6 +1038,11 @@ function createChatInternal(characterId, scenarioId = null, initialScenarioConte
     }
     if (typeof initialScenarioContent.title === 'string') {
       presetTitle = initialScenarioContent.title.trim().slice(0, 80);
+    }
+    if (typeof initialScenarioContent.soloSceneId === 'string' && initialScenarioContent.soloSceneId.trim()) {
+      soloSceneId = initialScenarioContent.soloSceneId.trim();
+    } else if (typeof initialScenarioContent.solo_scene_id === 'string' && initialScenarioContent.solo_scene_id.trim()) {
+      soloSceneId = initialScenarioContent.solo_scene_id.trim();
     }
   } else if (initialScenarioContent != null) {
     scenarioContent = String(initialScenarioContent);
@@ -1072,8 +1121,8 @@ function createChatInternal(characterId, scenarioId = null, initialScenarioConte
 
   const defPose = c.poses_enabled ? getDefaultPose(characterId) : null;
   const initialPoseId = defPose ? defPose.id : null;
-  db.prepare('INSERT INTO chats (id, character_id, scenario_id, title, pose_id, tree, character_ids, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?)')
-    .run(id, characterId, scenarioId || null, initialTitle, initialPoseId, JSON.stringify(tree), JSON.stringify(charIds), t, t);
+  db.prepare('INSERT INTO chats (id, character_id, scenario_id, solo_scene_id, title, pose_id, tree, character_ids, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)')
+    .run(id, characterId, scenarioId || null, soloSceneId, initialTitle, initialPoseId, JSON.stringify(tree), JSON.stringify(charIds), t, t);
   return shapeChat(db.prepare('SELECT * FROM chats WHERE id = ?').get(id));
 }
 
@@ -1666,17 +1715,33 @@ function exportData({ type = 'all', id = null } = {}) {
         charVars[c.id] = v;
       }
     }
-    const scens = db.prepare('SELECT id, title, character_variables FROM scenarios').all();
+    const personas = db.prepare('SELECT id, variables FROM personalities').all();
+    const personaVars = {};
+    for (const p of personas) {
+      const v = safeParse(p.variables, {});
+      if (v && typeof v === 'object' && Object.keys(v).length > 0) personaVars[p.id] = v;
+    }
+    const scens = db.prepare('SELECT id, title, character_variables, persona_variables FROM scenarios').all();
     const scenVars = {};
+    const scenPersonaVars = {};
     for (const s of scens) {
       const cv = safeParse(s.character_variables, {});
-      if (cv && typeof cv === 'object' && Object.keys(cv).length > 0) {
-        scenVars[s.id] = cv;
-      }
+      if (cv && typeof cv === 'object' && Object.keys(cv).length > 0) scenVars[s.id] = cv;
+      const pv = safeParse(s.persona_variables, {});
+      if (pv && typeof pv === 'object' && Object.keys(pv).length > 0) scenPersonaVars[s.id] = pv;
+    }
+    const soloScenes = db.prepare('SELECT id, title, persona_variables FROM solo_scenes').all();
+    const soloPersonaVars = {};
+    for (const sc of soloScenes) {
+      const pv = safeParse(sc.persona_variables, {});
+      if (pv && typeof pv === 'object' && Object.keys(pv).length > 0) soloPersonaVars[sc.id] = pv;
     }
     result.variables = {
       characters: charVars,
+      personas: personaVars,
       scenarios: scenVars,
+      scenarioPersonas: scenPersonaVars,
+      soloScenes: soloPersonaVars,
     };
   }
 
@@ -1836,10 +1901,12 @@ function importData(raw) {
       const cids = Array.isArray(item.characterIds || item.character_ids) ? JSON.stringify(item.characterIds || item.character_ids) : '[]';
       const rawVars = item.characterVariables !== undefined ? item.characterVariables : item.character_variables;
       const cvars = (rawVars && typeof rawVars === 'object') ? rawVars : safeParse(rawVars, {});
+      const rawPVars = item.personaVariables !== undefined ? item.personaVariables : item.persona_variables;
+      const pvars = (rawPVars && typeof rawPVars === 'object') ? rawPVars : safeParse(rawPVars, {});
 
-      let existing = scenId ? db.prepare('SELECT id, character_variables FROM scenarios WHERE id = ?').get(scenId) : null;
+      let existing = scenId ? db.prepare('SELECT id, character_variables, persona_variables FROM scenarios WHERE id = ?').get(scenId) : null;
       if (!existing) {
-        const byTitle = db.prepare('SELECT id, character_variables FROM scenarios WHERE LOWER(title) = LOWER(?)').get(title);
+        const byTitle = db.prepare('SELECT id, character_variables, persona_variables FROM scenarios WHERE LOWER(title) = LOWER(?)').get(title);
         if (byTitle && !scenId) {
           scenId = byTitle.id;
           existing = byTitle;
@@ -1855,22 +1922,34 @@ function importData(raw) {
             mergedCv[k] = { ...(mergedCv[k] || {}), ...v };
           }
         }
+        const prevPv = safeParse(existing.persona_variables, {});
+        const mergedPv = { ...prevPv };
+        if (pvars && typeof pvars === 'object') {
+          for (const [k, v] of Object.entries(pvars)) {
+            mergedPv[k] = { ...(mergedPv[k] || {}), ...v };
+          }
+        }
         db.prepare(`
           UPDATE scenarios
-          SET title = ?, description = ?, content = ?, special_notes = COALESCE(?, special_notes), access_mode = ?, character_ids = ?, character_variables = ?, updated_at = ?
+          SET title = ?, description = ?, content = ?, special_notes = COALESCE(?, special_notes), access_mode = ?, character_ids = ?, character_variables = ?, persona_variables = ?, updated_at = ?
           WHERE id = ?
-        `).run(title, desc, content, sNotes || null, mode, cids, JSON.stringify(mergedCv), now, scenId);
+        `).run(title, desc, content, sNotes || null, mode, cids, JSON.stringify(mergedCv), JSON.stringify(mergedPv), now, scenId);
       } else {
         if (!scenId) scenId = 'sc-' + uid();
         db.prepare(`
-          INSERT INTO scenarios (id, title, description, content, special_notes, access_mode, character_ids, character_variables, created_at, updated_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        `).run(scenId, title, desc, content, sNotes, mode, cids, JSON.stringify(cvars), now, now);
+          INSERT INTO scenarios (id, title, description, content, special_notes, access_mode, character_ids, character_variables, persona_variables, created_at, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `).run(scenId, title, desc, content, sNotes, mode, cids, JSON.stringify(cvars), JSON.stringify(pvars), now, now);
       }
 
       counts.scenarios++;
       if (cvars && typeof cvars === 'object') {
         for (const v of Object.values(cvars)) {
+          if (v && typeof v === 'object') counts.variables += Object.keys(v).length;
+        }
+      }
+      if (pvars && typeof pvars === 'object') {
+        for (const v of Object.values(pvars)) {
           if (v && typeof v === 'object') counts.variables += Object.keys(v).length;
         }
       }
@@ -1891,22 +1970,32 @@ function importData(raw) {
       const content = String(item.content || item.scenario || '').trim();
       if (!content) continue;
       const title = String(item.title || '').trim().slice(0, 120);
+      const rawPVars = item.personaVariables !== undefined ? item.personaVariables : item.persona_variables;
+      const pvars = (rawPVars && typeof rawPVars === 'object') ? rawPVars : safeParse(rawPVars, {});
       let soloId = (item.id && typeof item.id === 'string') ? item.id.trim() : null;
-      let existingSolo = soloId ? getSoloScene(soloId) : null;
+      let existingSolo = soloId ? db.prepare('SELECT * FROM solo_scenes WHERE id = ?').get(soloId) : null;
       if (!existingSolo && title) {
         existingSolo = db.prepare('SELECT * FROM solo_scenes WHERE LOWER(title) = LOWER(?)').get(title);
         if (existingSolo) soloId = existingSolo.id;
       }
       const now = Date.now();
       if (existingSolo) {
-        db.prepare('UPDATE solo_scenes SET title = ?, content = ?, updated_at = ? WHERE id = ?')
-          .run(title, content, now, soloId);
+        const prevPv = safeParse(existingSolo.persona_variables, {});
+        const mergedPv = { ...prevPv };
+        if (pvars && typeof pvars === 'object') {
+          for (const [k, v] of Object.entries(pvars)) mergedPv[k] = { ...(mergedPv[k] || {}), ...v };
+        }
+        db.prepare('UPDATE solo_scenes SET title = ?, content = ?, persona_variables = ?, updated_at = ? WHERE id = ?')
+          .run(title, content, JSON.stringify(mergedPv), now, soloId);
       } else {
         if (!soloId) soloId = 'solo-' + uid();
-        db.prepare('INSERT INTO solo_scenes (id, title, content, created_at, updated_at) VALUES (?,?,?,?,?)')
-          .run(soloId, title, content, now, now);
+        db.prepare('INSERT INTO solo_scenes (id, title, content, persona_variables, created_at, updated_at) VALUES (?,?,?,?,?,?)')
+          .run(soloId, title, content, JSON.stringify(pvars), now, now);
       }
       counts.soloScenes++;
+      if (pvars && typeof pvars === 'object') {
+        for (const v of Object.values(pvars)) if (v && typeof v === 'object') counts.variables += Object.keys(v).length;
+      }
     }
 
     // 3. Process personas / personalities
@@ -1929,6 +2018,7 @@ function importData(raw) {
       const note = String(item.note || '');
       const avatar = typeof item.avatar === 'string' ? item.avatar : null;
       const image = typeof item.image === 'string' ? item.image : null;
+      const pvars = (item.variables && typeof item.variables === 'object') ? item.variables : safeParse(item.variables, {});
 
       let pid = (item.id && typeof item.id === 'string') ? item.id.trim() : null;
       let existing = pid ? getPersona(pid) : null;
@@ -1938,14 +2028,15 @@ function importData(raw) {
       }
 
       if (existing) {
-        db.prepare('UPDATE personalities SET name = ?, description = ?, note = ?, avatar = COALESCE(?, avatar), image = COALESCE(?, image) WHERE id = ?')
-          .run(name, desc, note, avatar, image, pid || existing.id);
+        db.prepare('UPDATE personalities SET name = ?, description = ?, note = ?, avatar = COALESCE(?, avatar), image = COALESCE(?, image), variables = ? WHERE id = ?')
+          .run(name, desc, note, avatar, image, JSON.stringify(pvars || {}), pid || existing.id);
       } else {
         if (!pid) pid = uid();
-        db.prepare('INSERT INTO personalities (id, name, description, note, avatar, image) VALUES (?, ?, ?, ?, ?, ?)')
-          .run(pid, name, desc, note, avatar, image);
+        db.prepare('INSERT INTO personalities (id, name, description, note, avatar, image, variables) VALUES (?, ?, ?, ?, ?, ?, ?)')
+          .run(pid, name, desc, note, avatar, image, JSON.stringify(pvars || {}));
       }
       counts.personas++;
+      if (pvars && typeof pvars === 'object') counts.variables += Object.keys(pvars).length;
     }
 
     // 4. Process standalone variables if provided
@@ -1967,7 +2058,8 @@ function importData(raw) {
           }
         }
       } else {
-        const charVars = varsData.characters || (!varsData.scenarios ? varsData : null);
+        const hasNamedVars = varsData.characters || varsData.personas || varsData.scenarios || varsData.scenarioPersonas || varsData.soloScenes;
+        const charVars = varsData.characters || (!hasNamedVars ? varsData : null);
         if (charVars && typeof charVars === 'object') {
           for (const [charIdOrName, vMap] of Object.entries(charVars)) {
             if (!vMap || typeof vMap !== 'object') continue;
@@ -2000,6 +2092,57 @@ function importData(raw) {
                 if (v && typeof v === 'object') counts.variables += Object.keys(v).length;
               }
               db.prepare('UPDATE scenarios SET character_variables = ?, updated_at = ? WHERE id = ?').run(JSON.stringify(merged), Date.now(), sc.id);
+            }
+          }
+        }
+
+        const personaDefaults = varsData.personas;
+        if (personaDefaults && typeof personaDefaults === 'object') {
+          for (const [pidOrName, vMap] of Object.entries(personaDefaults)) {
+            if (!vMap || typeof vMap !== 'object') continue;
+            let p = db.prepare('SELECT id, variables FROM personalities WHERE id = ?').get(pidOrName);
+            if (!p) p = db.prepare('SELECT id, variables FROM personalities WHERE LOWER(name) = LOWER(?)').get(pidOrName);
+            if (p) {
+              const current = safeParse(p.variables, {});
+              const merged = { ...current, ...vMap };
+              db.prepare('UPDATE personalities SET variables = ? WHERE id = ?').run(JSON.stringify(merged), p.id);
+              counts.variables += Object.keys(vMap).length;
+            }
+          }
+        }
+
+        const scenarioPersonas = varsData.scenarioPersonas;
+        if (scenarioPersonas && typeof scenarioPersonas === 'object') {
+          for (const [scenIdOrTitle, personaMap] of Object.entries(scenarioPersonas)) {
+            if (!personaMap || typeof personaMap !== 'object') continue;
+            let sc = db.prepare('SELECT id, persona_variables FROM scenarios WHERE id = ?').get(scenIdOrTitle);
+            if (!sc) sc = db.prepare('SELECT id, persona_variables FROM scenarios WHERE LOWER(title) = LOWER(?)').get(scenIdOrTitle);
+            if (sc) {
+              const current = safeParse(sc.persona_variables, {});
+              const merged = { ...current };
+              for (const [pid, v] of Object.entries(personaMap)) {
+                merged[pid] = { ...(merged[pid] || {}), ...v };
+                if (v && typeof v === 'object') counts.variables += Object.keys(v).length;
+              }
+              db.prepare('UPDATE scenarios SET persona_variables = ?, updated_at = ? WHERE id = ?').run(JSON.stringify(merged), Date.now(), sc.id);
+            }
+          }
+        }
+
+        const soloPersonas = varsData.soloScenes;
+        if (soloPersonas && typeof soloPersonas === 'object') {
+          for (const [soloIdOrTitle, personaMap] of Object.entries(soloPersonas)) {
+            if (!personaMap || typeof personaMap !== 'object') continue;
+            let sc = db.prepare('SELECT id, persona_variables FROM solo_scenes WHERE id = ?').get(soloIdOrTitle);
+            if (!sc) sc = db.prepare('SELECT id, persona_variables FROM solo_scenes WHERE LOWER(title) = LOWER(?)').get(soloIdOrTitle);
+            if (sc) {
+              const current = safeParse(sc.persona_variables, {});
+              const merged = { ...current };
+              for (const [pid, v] of Object.entries(personaMap)) {
+                merged[pid] = { ...(merged[pid] || {}), ...v };
+                if (v && typeof v === 'object') counts.variables += Object.keys(v).length;
+              }
+              db.prepare('UPDATE solo_scenes SET persona_variables = ?, updated_at = ? WHERE id = ?').run(JSON.stringify(merged), Date.now(), sc.id);
             }
           }
         }

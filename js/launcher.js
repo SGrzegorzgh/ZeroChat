@@ -24,6 +24,8 @@ export function openLauncher(opts = {}) {
   const multiEnabled = state.settings.multiCharEnabled !== false;
   const initialMode = opts.mode === 'solo' ? 'solo' : (opts.mode === 'group' && multiEnabled) ? 'group' : 'character';
   const initialSolo = opts.soloSceneId ? (state.soloScenes || []).find((x) => x.id === opts.soloSceneId) : null;
+  const initialSoloPersonaId = (state.personalities || []).find((p) => p.id === state.settings.activePersonalityId)?.id
+    || (state.personalities || [])[0]?.id || null;
   const st = {
     tab: initialMode,
     step: 'choose',               // character flow: choose | opening | vars
@@ -37,6 +39,9 @@ export function openLauncher(opts = {}) {
     soloTitle: initialSolo ? (initialSolo.title || '') : '',
     soloSceneId: initialSolo ? initialSolo.id : null,
     soloSaveOnStart: true,
+    soloPersonaVars: initialSolo && initialSolo.personaVariables ? JSON.parse(JSON.stringify(initialSolo.personaVariables)) : {},
+    soloVarsPersonaId: initialSoloPersonaId,
+    soloVarTagsKey: null,
     groupSelected: new Set(opts.characterIds || []),
     groupQuery: '',
     groupChoice: 'open',          // open | ai
@@ -225,6 +230,31 @@ export function openLauncher(opts = {}) {
           </div>`;
         }).join('')}</div>`;
       };
+      const soloPersonaVarsInnerHtml = () => {
+        const personas = state.personalities || [];
+        const tags = scenarioRequiredVars(st.soloText);
+        st.soloVarTagsKey = tags.join('|');
+        if (!personas.length) return `<div class="empty-inline">Create a persona first to configure scene-specific persona variables.</div>`;
+        if (!tags.length) return `<div class="empty-inline">Add custom <code>{{tags}}</code> to the environment text to configure values for a persona in this solo scene. <code>{{user}}</code> is built in.</div>`;
+        const pid = st.soloVarsPersonaId;
+        const current = (st.soloPersonaVars && st.soloPersonaVars[pid]) || {};
+        return tags.map((tag) => {
+          const val = String(current[tag] ?? '');
+          return `<div class="var-row">
+            <code class="var-tag persona-tag">{{${esc(tag)}}}</code>
+            <span class="var-eq">=</span>
+            <input type="text" data-ln-solo-pvar="${esc(tag)}" placeholder="Value for this persona in this scene…" value="${esc(val)}" autocomplete="off">
+          </div>`;
+        }).join('');
+      };
+      const refreshSoloPersonaVars = (force = false) => {
+        const box = el.querySelector('#ln-solo-persona-vars');
+        if (!box) return;
+        const tagsKey = scenarioRequiredVars(st.soloText).join('|');
+        if (!force && st.soloVarTagsKey === tagsKey) return;
+        st.soloVarTagsKey = tagsKey;
+        box.innerHTML = soloPersonaVarsInnerHtml();
+      };
       const soloHtml = () => `
         <div class="solo-launcher-head">
           <div class="solo-launcher-icon">${icon('env')}</div>
@@ -250,6 +280,20 @@ export function openLauncher(opts = {}) {
             ['Overgrown station', '*An abandoned train station reclaimed by vines and wildflowers. Sunlight pours through broken glass onto a single ticking clock.*'],
             ['Quiet archive', '*A vast candlelit archive after closing time. Endless shelves rise into shadow, and somewhere a page turns by itself.*'],
           ].map(([label, text]) => `<button type="button" class="idea-chip" data-ln="solo-idea" data-text="${esc(text)}">${esc(label)}</button>`).join('')}
+        </div>
+        <div class="opening-section solo-persona-vars-section">
+          <div class="opening-section-title">
+            <span>Persona variables for this solo scene</span>
+            <span class="vars-section-kind person">${icon('user')} separate from character values</span>
+          </div>
+          <p class="field-hint" style="margin-bottom:8px">Values set here belong only to this solo scene and the selected persona; they override that persona's defaults inside this environment.</p>
+          <div class="solo-persona-row">
+            <label for="ln-solo-persona">Persona</label>
+            <select id="ln-solo-persona" data-ln-solo-persona>
+              ${(state.personalities || []).map((p) => `<option value="${esc(p.id)}" ${p.id === st.soloVarsPersonaId ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}
+            </select>
+          </div>
+          <div id="ln-solo-persona-vars" class="var-rows">${soloPersonaVarsInnerHtml()}</div>
         </div>
         <div class="opening-section saved-solo-section">
           <div class="opening-section-title">
@@ -427,7 +471,11 @@ export function openLauncher(opts = {}) {
         const hadId = st.soloSceneId;
         const title = st.soloTitle.trim() || deriveSoloTitle(text);
         try {
-          const saved = await saveSoloScene(hadId, { title, content: text });
+          const saved = await saveSoloScene(hadId, {
+            title,
+            content: text,
+            personaVariables: st.soloPersonaVars || {},
+          });
           st.soloSceneId = saved.id;
           st.soloTitle = saved.title || title;
           st.soloText = saved.content || text;
@@ -446,12 +494,16 @@ export function openLauncher(opts = {}) {
         st.loading = true; render();
         try {
           let title = st.soloTitle.trim();
+          let soloSceneId = st.soloSceneId || null;
           if (st.soloSaveOnStart) {
             const saved = await saveSoloDraft(true);
-            if (saved) title = saved.title || title;
+            if (saved) { title = saved.title || title; soloSceneId = saved.id; }
           }
           if (!title) title = deriveSoloTitle(text);
-          const chat = await createChat({ characterId: env.id, initialScenarioContent: { scenario: text, title } });
+          const chat = await createChat({
+            characterId: env.id,
+            initialScenarioContent: { scenario: text, title, ...(soloSceneId ? { soloSceneId } : {}) },
+          });
           openCreatedChat(chat, close);
         } catch (e) { st.loading = false; render(); toast(e.message, 'error'); }
       };
@@ -552,6 +604,8 @@ export function openLauncher(opts = {}) {
             st.soloSceneId = sc.id;
             st.soloTitle = sc.title || '';
             st.soloText = sc.content || '';
+            st.soloPersonaVars = sc.personaVariables ? JSON.parse(JSON.stringify(sc.personaVariables)) : {};
+            st.soloVarTagsKey = null;
             render();
             setTimeout(() => el.querySelector('#ln-solo-text')?.focus(), 40);
           }
@@ -574,6 +628,8 @@ export function openLauncher(opts = {}) {
           st.soloSceneId = null;
           st.soloTitle = '';
           st.soloText = '';
+          st.soloPersonaVars = {};
+          st.soloVarTagsKey = null;
           render();
           setTimeout(() => el.querySelector('#ln-solo-text')?.focus(), 40);
         } else if (act === 'save-solo') {
@@ -615,6 +671,11 @@ export function openLauncher(opts = {}) {
           if (next) { next.focus(); try { next.setSelectionRange(pos, pos); } catch {} }
         } else if (t.matches('[data-ln-solo]')) {
           st.soloText = t.value;
+          refreshSoloPersonaVars(false);
+        } else if (t.matches('[data-ln-solo-pvar]')) {
+          if (!st.soloVarsPersonaId) return;
+          if (!st.soloPersonaVars[st.soloVarsPersonaId]) st.soloPersonaVars[st.soloVarsPersonaId] = {};
+          st.soloPersonaVars[st.soloVarsPersonaId][t.dataset.lnSoloPvar] = t.value;
         } else if (t.matches('[data-ln-solo-title]')) {
           st.soloTitle = t.value;
         } else if (t.matches('[data-ln-var]')) {
@@ -626,6 +687,10 @@ export function openLauncher(opts = {}) {
       el.addEventListener('change', (e) => {
         const t = e.target;
         if (t.matches('[data-ln-solo-save]')) st.soloSaveOnStart = t.checked;
+        else if (t.matches('[data-ln-solo-persona]')) {
+          st.soloVarsPersonaId = t.value;
+          refreshSoloPersonaVars(true);
+        }
       });
 
       el.addEventListener('keydown', (e) => {

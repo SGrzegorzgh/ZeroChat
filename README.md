@@ -13,6 +13,7 @@ ZeroChat is a single lightweight web application for roleplaying with AI charact
 - **Shift the scene without leaving character (Steer / OOC)** — a dedicated OOC mode tints the composer and sends a waiting directive that the character's next reply incorporates, either automatically or on demand.
 - **Personas** — play as multiple identities of *yourself*; switch instantly from the header pill or the sidebar. Personas have their own avatar artwork, private notes and (optionally) an image standing next to your messages.
 - **Scenarios with `{{variables}}`** — scenarios are standalone scene texts you can attach to any chat. Concrete details (outfits, places, moods, numbers) become `{{tags}}`; every character can fill them with its own values (per-character values override character-wide defaults). Tags without a value stay visible so you never silently miss one.
+- **Per-scenario persona variables** — personas can define default `{{tag}}` values and override them separately for each scenario or saved solo scene. Character and persona variable maps stay distinct in data, editors and Agent tools, so the same scenario can dress each character and each user persona differently.
 - **Reactive replies & memories** — characters can define up to 12 example lines that tell the model how they speak, plus a private note the roleplay model never sees.
 - **Markdown & safe rendering** — chat replies render markdown (bold, italics, quotes, code) with all input escaped; the agent drawer uses a richer renderer (tables, lists, code fences).
 
