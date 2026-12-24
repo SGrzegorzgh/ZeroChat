@@ -153,12 +153,9 @@ CREATE TABLE IF NOT EXISTS agent_session_changes (
 );
 `);
 ensureColumn('agent_session_changes', 'message_id', 'INTEGER DEFAULT 0');
-/* Images the Agent generated (generate_image / edit_image / apply_image) are
-   tagged with the turn's user message id so deleting/regenerating the turn
-   removes them; user uploads stay at 0 and live until the log is cleared. */
-ensureColumn('agent_attachments', 'message_id', 'INTEGER DEFAULT 0');
 ensureColumn('chats', 'character_ids', "TEXT DEFAULT '[]'");
 ensureColumn('chats', 'auto_titled', 'INTEGER DEFAULT 0');
+ensureColumn('characters', 'is_environment', 'INTEGER DEFAULT 0');
 
 db.exec(`
 CREATE TABLE IF NOT EXISTS agent_messages (
@@ -185,6 +182,10 @@ CREATE TABLE IF NOT EXISTS agent_attachments (
   created_at INTEGER NOT NULL
 );
 `);
+/* Images the Agent generated (generate_image / edit_image / apply_image) are
+   tagged with the turn's user message id so deleting/regenerating the turn
+   removes them; user uploads stay at 0 and live until the log is cleared. */
+ensureColumn('agent_attachments', 'message_id', 'INTEGER DEFAULT 0');
 
 db.exec(`
 CREATE TABLE IF NOT EXISTS presets (
@@ -253,7 +254,7 @@ const GENERIC_RESPONSES = [
    characters deleted, or a partial seed) re-seeds without tripping over the
    primary keys instead of throwing on startup. */
 function seedIfEmpty() {
-  const row = db.prepare('SELECT COUNT(*) AS n FROM characters').get();
+  const row = db.prepare('SELECT COUNT(*) AS n FROM characters WHERE COALESCE(is_environment, 0) = 0').get();
   if (row.n > 0) return;
 
   const now = Date.now();
@@ -723,6 +724,7 @@ function shapeCharacter(row, withChats) {
   const c = {
     id: row.id,
     name: row.name,
+    isEnvironment: !!row.is_environment,
     description: row.description,
     note: row.note || '',
     scenario: row.scenario,
@@ -857,7 +859,12 @@ function deleteScenario(id) {
 }
 
 function getCharacters() {
-  return db.prepare('SELECT * FROM characters ORDER BY created_at').all().map((r) => shapeCharacter(r, true));
+  return db.prepare('SELECT * FROM characters WHERE COALESCE(is_environment, 0) = 0 ORDER BY created_at').all().map((r) => shapeCharacter(r, true));
+}
+
+function getEnvironmentCharacter() {
+  const row = db.prepare('SELECT * FROM characters WHERE is_environment = 1 ORDER BY created_at LIMIT 1').get();
+  return row ? shapeCharacter(row, true) : null;
 }
 
 function createCharacter({ id, name, description, note, scenario, emoji, avatar, image, posesEnabled, variables, responses }) {
@@ -876,6 +883,7 @@ function createCharacter({ id, name, description, note, scenario, emoji, avatar,
 function updateCharacter(id, fields) {
   const c = characterRow(id);
   if (!c) return null;
+  if (c.is_environment) return getCharacter(id);
   const sets = [];
   const vals = [];
   for (const k of ['name', 'description', 'note', 'scenario', 'emoji']) {
@@ -903,6 +911,8 @@ function updateCharacter(id, fields) {
 }
 
 function deleteCharacter(id) {
+  const row = characterRow(id);
+  if (row && row.is_environment) throw new Error('The solo environment cannot be deleted');
   snapshotBeforeDestructive();
   db.prepare('DELETE FROM characters WHERE id = ?').run(id);
   return { ok: true };
@@ -924,6 +934,7 @@ function createChatInternal(characterId, scenarioId = null, initialScenarioConte
     scenarioContent = String(initialScenarioContent);
   }
   let initialTitle = 'New chat';
+  const isEnvironment = !!c.is_environment;
   const charIds = Array.isArray(characterIds) && characterIds.length ? characterIds : [characterId];
   if (charIds.length > 1) {
     const names = charIds.map((cid) => {
@@ -932,10 +943,10 @@ function createChatInternal(characterId, scenarioId = null, initialScenarioConte
     });
     initialTitle = names.join(' & ');
   }
-  if (scenarioId === 'signature') {
+  if (scenarioId === 'signature' && !isEnvironment) {
     scenarioContent = c.scenario || '*They look at you, waiting for you to speak first.*';
     initialTitle = `${c.name} — Signature`;
-  } else if (scenarioId && !scenarioContent) {
+  } else if (scenarioId && !scenarioContent && !isEnvironment) {
     sc = getScenario(scenarioId);
     if (sc) {
       if (!isCharacterAllowedForScenario(sc, characterId)) {
@@ -945,11 +956,13 @@ function createChatInternal(characterId, scenarioId = null, initialScenarioConte
       initialTitle = sc.title || initialTitle;
     }
   }
-  if (!scenarioContent && c.scenario) {
+  if (!scenarioContent && c.scenario && !isEnvironment) {
     scenarioContent = c.scenario;
   }
   if (!scenarioContent) {
-    scenarioContent = '*They look at you, waiting for you to speak first.*';
+    scenarioContent = isEnvironment
+      ? '*A quiet, empty place surrounds you. Nothing stirs yet — only the environment waits for you to act.*'
+      : '*They look at you, waiting for you to speak first.*';
   }
   const id = uid();
   const t = Date.now();
@@ -1116,12 +1129,15 @@ function poseAtTip(chatId) {
   return poseOnPath(chatId);
 }
 
-function addNode(chatId, role, content, parentId) {
+function addNode(chatId, role, content, parentId, extra = null) {
   const tree = getTree(chatId);
   const parent = tree.nodes[parentId || treeTip(tree)];
   if (!parent) throw new Error('Parent message not found');
   const node = { id: uid(), role, content: String(content), parent: parent.id, children: [], active: 0, createdAt: Date.now() };
   if (role === 'injection') node.state = 'pending';
+  if (extra && Array.isArray(extra.characterIds) && extra.characterIds.length) {
+    node.characterIds = extra.characterIds.slice();
+  }
   tree.nodes[node.id] = node;
   parent.children.push(node.id);
   parent.active = parent.children.length - 1;
@@ -1155,6 +1171,7 @@ function editNode(chatId, nodeId, content) {
   if (orig.role === 'injection') node.state = 'pending';
   if (orig.characterId) node.characterId = orig.characterId;
   if (orig.poseId) node.poseId = orig.poseId;
+  if (Array.isArray(orig.characterIds) && orig.characterIds.length) node.characterIds = orig.characterIds.slice();
   tree.nodes[node.id] = node;
   // Re-attach the downstream subtree so the conversation continues from the edited version
   for (const c of node.children) tree.nodes[c].parent = node.id;
@@ -1478,7 +1495,7 @@ function ensurePosesIntegrity() {
   // six defaults back on every restart.
   const seeded = db.prepare('SELECT value FROM settings WHERE key = ?').get(POSES_SEED_FLAG);
   if (!seeded) {
-    const chars = db.prepare('SELECT id FROM characters').all();
+    const chars = db.prepare('SELECT id FROM characters WHERE COALESCE(is_environment, 0) = 0').all();
     let n = 0;
     for (const c of chars) {
       if (db.prepare('SELECT COUNT(*) AS n FROM poses WHERE character_id = ?').get(c.id).n > 0) continue;
@@ -1496,6 +1513,18 @@ function ensurePosesIntegrity() {
 
 ensurePosesIntegrity();
 
+/* A hidden built-in character anchors solo environment chats. It owns their
+   chats like a regular character (so chats.character_id stays valid), but is
+   filtered out of the character roster, exports and pickers. */
+const ENVIRONMENT_CHARACTER_ID = 'env-solo';
+function ensureEnvironmentCharacter() {
+  db.prepare(`INSERT OR IGNORE INTO characters
+    (id, name, description, note, scenario, emoji, avatar, image, poses_enabled, variables, responses, created_at, is_environment)
+    VALUES (?, ?, ?, '', '', ?, NULL, NULL, 0, '{}', '[]', ?, 1)`)
+    .run(ENVIRONMENT_CHARACTER_ID, 'Environment', 'You are on your own — only the environment surrounds you.', '🌌', Date.now());
+}
+ensureEnvironmentCharacter();
+
 function exportData({ type = 'all', id = null } = {}) {
   const result = {
     $schema: 'https://aichat.local/schema/export-v1.json',
@@ -1506,7 +1535,7 @@ function exportData({ type = 'all', id = null } = {}) {
 
   if (type === 'characters' && id) {
     const c = getCharacter(id);
-    if (!c) throw new Error(`Character ${id} not found`);
+    if (!c || c.isEnvironment) throw new Error(`Character ${id} not found`);
     const poses = getPoses(id, { withImages: true });
     result.character = { ...c, poses };
     return result;
@@ -1527,7 +1556,7 @@ function exportData({ type = 'all', id = null } = {}) {
   }
 
   if (type === 'characters' || type === 'all') {
-    const chars = db.prepare('SELECT * FROM characters ORDER BY created_at ASC').all();
+    const chars = db.prepare('SELECT * FROM characters WHERE COALESCE(is_environment, 0) = 0 ORDER BY created_at ASC').all();
     result.characters = chars.map((row) => {
       const c = shapeCharacter(row, false);
       c.poses = getPoses(row.id, { withImages: true });
@@ -1544,7 +1573,7 @@ function exportData({ type = 'all', id = null } = {}) {
   }
 
   if (type === 'variables' || type === 'all') {
-    const chars = db.prepare('SELECT id, name, variables FROM characters').all();
+    const chars = db.prepare('SELECT id, name, variables FROM characters WHERE COALESCE(is_environment, 0) = 0').all();
     const charVars = {};
     for (const c of chars) {
       const v = safeParse(c.variables, {});
@@ -2036,6 +2065,7 @@ function restoreTablesFromSnapshot(snapPath) {
       db.exec(`DELETE FROM "${t}"; INSERT INTO "${t}" (${specs[t]}) SELECT ${specs[t]} FROM snap."${t}";`);
     }
     db.exec('COMMIT; PRAGMA foreign_keys = ON; DETACH DATABASE snap;');
+    ensureEnvironmentCharacter();
     return true;
   } catch (e) {
     try { db.exec('ROLLBACK;'); } catch {}
@@ -2185,8 +2215,13 @@ function prepareRegenerateAgentTurn(msgId) {
 }
 
 module.exports = {
-  bootstrap: () => ({ characters: getCharacters(), personalities: getPersonalities(), settings: getSettings(), presets: getPresets(), scenarios: getScenarios() }),
-  getCharacters, getCharacter, createCharacter, updateCharacter, deleteCharacter,
+  bootstrap: () => {
+    const chars = getCharacters();
+    const env = getEnvironmentCharacter();
+    if (env) chars.push(env);
+    return { characters: chars, personalities: getPersonalities(), settings: getSettings(), presets: getPresets(), scenarios: getScenarios() };
+  },
+  getCharacters, getCharacter, getEnvironmentCharacter, createCharacter, updateCharacter, deleteCharacter,
   getScenarios, getScenario, createScenario, updateScenario, deleteScenario, isCharacterAllowedForScenario,
   createChat, getChat, deleteChat, renameChat, snapshotBeforeDestructive,
   getTree, saveTree, treeTip, pathNodes, addNode, addReply, editNode, deleteNode, switchNode, poseBefore, poseAtTip, activeChildId, insertOocNode,

@@ -279,6 +279,35 @@ function expandPromptMacros(s, char, persona, chatOrScenario = null, isSignature
   });
 }
 
+/* Builds the character-sheet block embedded into an OOC directive when the
+   user attaches saved characters to it (solo environment chats). Kept inside
+   the directive node's own content at prompt-build time, so history replay
+   carries the information forward without altering the stored directive text.
+   The private character note is intentionally excluded (never shown to models). */
+function attachedCharactersBlock(ids, persona, chatOrScenario = null) {
+  if (!Array.isArray(ids) || !ids.length) return '';
+  const blocks = [];
+  for (const id of ids) {
+    if (typeof id !== 'string') continue;
+    const c = db.getCharacter(id);
+    if (!c || c.isEnvironment) continue;
+    const ex = (text, isSig = false) => expandPromptMacros(text, c, persona, chatOrScenario, isSig);
+    const desc = ex(c.description || '').trim();
+    const vars = c.variables && typeof c.variables === 'object'
+      ? Object.entries(c.variables).filter(([k, v]) => k && String(v == null ? '' : v).trim()).map(([k, v]) => `  - {{${k}}} = ${v}`).join('\n')
+      : '';
+    const sig = c.scenario ? ex(c.scenario, true).trim() : '';
+    const lines = [`Character sheet for "${c.name}" (a saved character attached to this directive; the user can meet them in this scene):`];
+    lines.push(`Name: ${c.name}`);
+    lines.push(`Persona / description:\n${desc || 'No description provided.'}`);
+    if (vars) lines.push(`Variable values:\n${vars}`);
+    if (sig) lines.push(`Signature scene / background:\n${sig}`);
+    blocks.push(lines.join('\n'));
+  }
+  if (!blocks.length) return '';
+  return `[Attached saved character${blocks.length > 1 ? 's' : ''} the user may encounter in this scene. If the directive brings a character in, portray them faithfully using the sheet below; otherwise they stay off-screen until the directive calls for them.]\n\n${blocks.join('\n\n')}`;
+}
+
 function buildTurns(pathNodes, char, persona, chatOrScenario = null, asUser = false) {
   const turns = [];
   let hasInjection = false;
@@ -289,7 +318,8 @@ function buildTurns(pathNodes, char, persona, chatOrScenario = null, asUser = fa
       content = `((Summary of previous conversation up to this point: ${content}))`;
     } else if (n.role === 'injection') {
       hasInjection = true;
-      content = `((OOC directive: ${content}))`;
+      const attached = attachedCharactersBlock(n.characterIds, persona, chatOrScenario);
+      content = `((OOC directive: ${content}${attached ? `\n\n${attached}` : ''}))`;
     }
     let role;
     if (asUser) {
@@ -415,6 +445,56 @@ Write a single focused beat: one or two short sentences of action/expression and
 
   return parts.join('\n\n');
 }
+
+/* System prompt for environment-only (solo) chats: no character exists at all.
+   Preset prompts are treated as writing style only, since a normal preset says
+   "write {{char}}'s reply" which would otherwise invent a character. */
+function buildSoloSystemText(char, persona, hasInjection, cfg, scenarioText, chatOrScenario = null, asUser = false, guidance = '') {
+  const userName = persona ? persona.name : 'the user';
+  const ex = (s, isSig = false) => expandPromptMacros(s, char, persona, chatOrScenario, isSig);
+  const custom = (cfg.systemPrompt || '').trim();
+  const parts = [];
+
+  if (asUser) {
+    parts.push(`Write "${userName}'s" next action/response in a solo interactive fiction chat. "${userName}" is completely alone in an environment — there is no character to talk to. You ARE "${userName}", so write exclusively in first person ("I", "me", "my") as an action or thought "${userName}" would take next; never narrate ${userName} from outside and never write the environment's reaction or any other person's words.`);
+    parts.push(persona
+      ? `"${userName}'s" Persona (You):\n${ex(persona.description) || 'An ordinary person.'}`
+      : `"${userName}'s" Persona (You):\nAn ordinary person.`);
+    const scU = scenarioText !== undefined ? scenarioText : '';
+    if (scU) parts.push(`The environment so far:\n${ex(scU)}`);
+    if (guidance && guidance.trim()) parts.push(`User directive / guidance for how you should reply:\n${guidance.trim()}`);
+    parts.push(`Write *actions* in asterisks and any quiet speech in "double quotes". Stay in first person and end with ${userName}'s action so the environment can react. Never describe the environment's reply.`);
+    if (hasInjection) parts.push(OOC_LINE);
+    parts.push(`Now write "${userName}'s" next action:`);
+    return parts.join('\n\n');
+  }
+
+  parts.push(`You are the narrator and environment in a solo interactive fiction chat. There is NO character in this chat: "${userName}" is on their own, and the only thing described is the environment.`);
+  parts.push(persona
+    ? `"${userName}'s" Persona:\n${ex(persona.description) || 'An ordinary person.'}`
+    : `"${userName}'s" Persona:\nAn ordinary person — the user plays themselves.`);
+  if (custom) {
+    parts.push(`Writing style / format guidance from the active preset (follow its tone, formatting and pacing, but IGNORE any instruction to play or write as a named character — this scene has no character unless a directive introduces an attached one):\n${ex(custom)}`);
+  }
+  const sc = scenarioText !== undefined ? scenarioText : '';
+  if (sc) parts.push(`The environment:\n${ex(sc)}`);
+  parts.push(`RULES FOR THIS SOLO ENVIRONMENT CHAT:
+- By default ${userName} is completely alone. Describe only the environment and the physical consequences of ${userName}'s actions: sights, sounds, weather, objects, light, motion, smells and atmosphere.
+- Do NOT invent, name or speak as any character, NPC, creature or voice by default. No spoken dialogue, no other people.
+- Exception: a directive may attach one or more saved characters and ask for ${userName} to meet them. When that happens, bring those characters into the scene faithfully using the attached character sheets and you may write their actions and dialogue — while continuing to narrate the surrounding environment.
+- Address ${userName} as "you" and write environmental narration in *asterisks*. Never write ${userName}'s actions, thoughts, decisions, or dialogue for them.
+- Keep replies reactive and concise, ending at a natural point where ${userName} can act next.`);
+  if (hasInjection) parts.push(OOC_LINE);
+  parts.push(`Now write the environment's next response for ${userName}:`);
+  return parts.join('\n\n');
+}
+
+const SOLO_FALLBACKS = [
+  '*A low wind moves through the space around you, stirring dust and loose leaves before settling into an uneasy quiet.*',
+  '*Somewhere in the distance a loose shutter knocks gently against its frame, then falls still again.*',
+  '*The light around you shifts, casting long moving shadows across the ground as the air grows cooler.*',
+  '*A soft creak echoes through the emptiness — the place feels attentive, as if waiting for what you do next.*',
+];
 
 async function readStreamEvents(response, handle) {
   const reader = response.body.getReader();
@@ -606,6 +686,7 @@ async function manageChatContextWindow(chat, tipNodeId, settings) {
     const persona = settings.activePersonalityId ? db.getPersona(settings.activePersonalityId) : null;
     const userName = persona ? persona.name : 'the user';
     const char = db.getCharacter(chat.characterId);
+    const isEnvChat = !!(char && char.isEnvironment);
     const charName = char ? char.name : 'Character';
     const cfg = resolveAgentConfig(settings);
 
@@ -630,7 +711,9 @@ async function manageChatContextWindow(chat, tipNodeId, settings) {
     let summaryText = '';
     try {
       if (!cfg.apiKey && cfg.provider !== 'ollama') {
-        summaryText = `*Earlier in the conversation, ${userName} and ${charName} met and discussed their journey and circumstances, establishing their connection and current focus.*`;
+        summaryText = isEnvChat
+          ? `*Earlier, ${userName} explored the environment alone, responding to its shifts, sounds and details.*`
+          : `*Earlier in the conversation, ${userName} and ${charName} met and discussed their journey and circumstances, establishing their connection and current focus.*`;
       } else if (cfg.provider === 'anthropic') {
         const resp = await agentCallAnthropicPlain(cfg, sysPrompt, [{ role: 'user', content: transcript }], [], null);
         summaryText = resp.text.trim();
@@ -683,6 +766,7 @@ async function generateChatTitle(chatId) {
   const settings = db.getSettings();
   const cfg = resolveAgentConfig(settings);
   const char = db.getCharacter(chat.characterId);
+  const isEnvChat = !!(char && char.isEnvironment);
   const charName = char ? char.name : 'Character';
   const persona = settings.activePersonalityId ? db.getPersona(settings.activePersonalityId) : null;
   const userName = persona ? persona.name : 'User';
@@ -698,8 +782,10 @@ async function generateChatTitle(chatId) {
   let title = '';
   try {
     if (!cfg.apiKey && cfg.provider !== 'ollama') {
-      const words = ['Encounter with', 'Secrets of', 'Echoes of', 'A Tale of', 'Conversations with'];
-      title = `${words[Math.floor(Math.random() * words.length)]} ${charName}`.slice(0, 40);
+      const words = isEnvChat
+        ? ['Quiet Scene', 'A Place Apart', 'Stillness in', 'Solo Scene', 'Alone in']
+        : ['Encounter with', 'Secrets of', 'Echoes of', 'A Tale of', 'Conversations with'];
+      title = `${words[Math.floor(Math.random() * words.length)]} ${isEnvChat ? '' : charName}`.trim().slice(0, 40);
     } else if (cfg.provider === 'anthropic') {
       const resp = await agentCallAnthropicPlain(cfg, sysPrompt, [{ role: 'user', content: userPrompt }], [], null);
       title = resp.text.trim();
@@ -1134,13 +1220,23 @@ async function generateReplyStream(char, nodes, persona, settings, onDelta, sign
   const cfg = resolveAiConfig(settings);
   const scenarioNode = (nodes || []).find((n) => n.role === 'scenario');
   const scenarioText = scenarioNode ? scenarioNode.content : (char.scenario || '');
-  const systemText = buildSystemText(char, persona, built.hasInjection, cfg, scenarioText, chatOrScenario, asUser, guidance);
+  const isEnvironment = !!char.isEnvironment;
+  const systemText = isEnvironment
+    ? buildSoloSystemText(char, persona, built.hasInjection, cfg, scenarioText, chatOrScenario, asUser, guidance)
+    : buildSystemText(char, persona, built.hasInjection, cfg, scenarioText, chatOrScenario, asUser, guidance);
 
   const isMulti = chatOrScenario && Array.isArray(chatOrScenario.characterIds) && chatOrScenario.characterIds.length > 1;
 
   if (!cfg.apiKey && cfg.provider !== 'ollama') {
     let text;
-    if (asUser) {
+    if (isEnvironment) {
+      if (asUser) {
+        text = `*I look around slowly, steadying my breath before taking a cautious step forward.* I say quietly, "Let's see what this place is hiding."`;
+      } else {
+        const picked = SOLO_FALLBACKS[Math.floor(Math.random() * SOLO_FALLBACKS.length)];
+        text = expandPromptMacros(picked, char, persona, chatOrScenario) || SOLO_FALLBACKS[0];
+      }
+    } else if (asUser) {
       text = `*I take a breath, meeting ${char.name}'s gaze.* "I hear you," I say. "Let's see where this road leads, then."`;
     } else if (isMulti) {
       text = `*${char.name} nods briefly toward the group.* "I hear you. Let's see what the others think."`;
@@ -2759,7 +2855,10 @@ function buildAgentSystem(settings, activeChatId) {
     const ac = db.getChat(activeChatId);
     if (ac) {
       const acChar = db.getCharacter(ac.characterId);
-      ctx.push(`- Chat the user currently has OPEN in the UI: "${ac.title}" (id: ${ac.id}) — character "${acChar ? acChar.name : '?'}"${ac.scenarioTitle ? `, scenario "${ac.scenarioTitle}"` : ', no scenario'}. read_chat with no chat_id reads this one.`);
+      const acKind = acChar && acChar.isEnvironment
+        ? 'solo environment chat (no character — the user is alone; saved characters can be brought in via directives)'
+        : `character "${acChar ? acChar.name : '?'}"`;
+      ctx.push(`- Chat the user currently has OPEN in the UI: "${ac.title}" (id: ${ac.id}) — ${acKind}${ac.scenarioTitle ? `, scenario "${ac.scenarioTitle}"` : ', no scenario'}. read_chat with no chat_id reads this one.`);
     }
   } else {
     ctx.push('- No chat is currently open in the UI (welcome screen). read_chat needs an explicit chat_id.');
@@ -3621,8 +3720,16 @@ function parseOpeningGeneration(text, characters) {
     if (!chat) return send(res, 404, { error: 'Chat not found' });
     const char = db.getCharacter(chat.characterId);
     if (!char) return send(res, 404, { error: 'Character not found' });
+    const attachedIds = [];
+    if (role === 'injection' && Array.isArray(body.characterIds)) {
+      for (const rawId of body.characterIds) {
+        if (typeof rawId !== 'string' || !rawId || attachedIds.includes(rawId) || attachedIds.length >= 8) continue;
+        const ac = db.getCharacter(rawId);
+        if (ac && !ac.isEnvironment) attachedIds.push(rawId);
+      }
+    }
     let node;
-    try { node = db.addNode(chat.id, role, content, body.parentId); }
+    try { node = db.addNode(chat.id, role, content, body.parentId, attachedIds.length ? { characterIds: attachedIds } : null); }
     catch (e) { return send(res, 400, { error: e.message }); }
     let title = null;
     if (role === 'user' && chat.title === 'New chat') {
@@ -3638,7 +3745,7 @@ function parseOpeningGeneration(text, characters) {
       : null;
     const poses = db.getPoses(chat.characterId, { withImages: false });
     const pcfg = poseCfg(settings);
-    const poseEnabled = pcfg.enabled && char.posesEnabled !== false;
+    const poseEnabled = !char.isEnvironment && pcfg.enabled && char.posesEnabled !== false;
     const aiCfg = resolveAiConfig(settings);
     const simulated = !aiCfg.apiKey && aiCfg.provider !== 'ollama';
     const fresh = db.getChat(chat.id);
@@ -3748,7 +3855,10 @@ function parseOpeningGeneration(text, characters) {
   if ((m = p.match(/^\/api\/chats\/([\w-]+)\/generate$/)) && req.method === 'POST') {
     const chat = db.getChat(m[1]);
     if (!chat) return send(res, 404, { error: 'Chat not found' });
-    const targetCharId = (body.characterId && db.getCharacter(body.characterId)) ? body.characterId : chat.characterId;
+    const chatOwner = db.getCharacter(chat.characterId);
+    const targetCharId = (chatOwner && chatOwner.isEnvironment)
+      ? chat.characterId
+      : ((body.characterId && db.getCharacter(body.characterId)) ? body.characterId : chat.characterId);
     let char = db.getCharacter(targetCharId);
     if (!char) return send(res, 404, { error: 'Character not found' });
     const asUser = Boolean(body.asUser);
@@ -3782,7 +3892,7 @@ function parseOpeningGeneration(text, characters) {
     const path = db.pathNodes(chat.tree, parentId);
     const poses = db.getPoses(chat.characterId, { withImages: false });
     const pcfg = poseCfg(settings);
-    const poseEnabled = !asUser && pcfg.enabled && char.posesEnabled !== false;
+    const poseEnabled = !asUser && !char.isEnvironment && pcfg.enabled && char.posesEnabled !== false;
     const aiCfg = resolveAiConfig(settings);
     const simulated = !aiCfg.apiKey && aiCfg.provider !== 'ollama';
     // Re-generating from an earlier point throws away the reply that is on
@@ -3965,19 +4075,29 @@ function parseOpeningGeneration(text, characters) {
       return `${sender}: ${ex(n.content, (n.role === 'char' && n.characterId ? db.getCharacter(n.characterId) : character))}`;
     }).join('\n\n');
 
-    const sysPrompt = [
-      'You are an expert AI roleplay assistant and creative dialogue editor.',
-      `Your role is to edit and rewrite a character's response in an ongoing roleplay conversation based on the user's instructions.`,
-      `Character profile:`,
-      `- Name: "${character.name}"`,
-      `- Description / Persona: ${ex(character.description) || 'In character'}`,
-      `Writing guidelines:`,
-      `- Stay strictly in character as "${character.name}".`,
-      `- Maintain the roleplay convention: actions and scene beats in *asterisks*, spoken dialogue in "double quotes".`,
-      `- NARRATION PERSON: descriptions address "${userName || 'the user'}" as "you" and "${character.name}" as "she"/"he"/their name between asterisks (never *I ...* outside quotes); in dialogue the character speaks as "I" and may call the user by name.`,
-      `- Implement the requested changes naturally into the response.`,
-      `- Return ONLY the edited response text. Do NOT include commentary, explanations, greetings, or wrap the whole output in markdown code blocks.`,
-    ].join('\n');
+    const sysPrompt = character.isEnvironment
+      ? [
+          'You are an expert interactive fiction editor.',
+          'Rewrite an environment narration response in a solo interactive fiction chat where the user is alone in an environment (unless the response includes a character introduced by a directive).',
+          `Writing guidelines:`,
+          `- Preserve the environment/narration voice: second-person "you" for the user, actions and sensory details in *asterisks*, any introduced character's spoken dialogue in "double quotes".`,
+          `- Never write the user's own actions, thoughts or dialogue for them.`,
+          `- Implement the requested changes naturally into the response.`,
+          `- Return ONLY the edited response text. Do NOT include commentary, explanations, greetings, or wrap the whole output in markdown code blocks.`,
+        ].join('\n')
+      : [
+          'You are an expert AI roleplay assistant and creative dialogue editor.',
+          `Your role is to edit and rewrite a character's response in an ongoing roleplay conversation based on the user's instructions.`,
+          `Character profile:`,
+          `- Name: "${character.name}"`,
+          `- Description / Persona: ${ex(character.description) || 'In character'}`,
+          `Writing guidelines:`,
+          `- Stay strictly in character as "${character.name}".`,
+          `- Maintain the roleplay convention: actions and scene beats in *asterisks*, spoken dialogue in "double quotes".`,
+          `- NARRATION PERSON: descriptions address "${userName || 'the user'}" as "you" and "${character.name}" as "she"/"he"/their name between asterisks (never *I ...* outside quotes); in dialogue the character speaks as "I" and may call the user by name.`,
+          `- Implement the requested changes naturally into the response.`,
+          `- Return ONLY the edited response text. Do NOT include commentary, explanations, greetings, or wrap the whole output in markdown code blocks.`,
+        ].join('\n');
 
     const userPrompt = [
       preceding ? `Prior scene context:\n${preceding}\n` : '',
@@ -3990,7 +4110,9 @@ function parseOpeningGeneration(text, characters) {
       let editedText = '';
       if (!cfg.apiKey && cfg.provider !== 'ollama') {
         // Fallback in simulated mode without API key
-        editedText = `*${character.name} shifts posture, addressing your point with a fresh tone.* "${origNode.content.replace(/^["*]|["*]$/g, '').trim()} — let us handle this differently: ${instruction}."`;
+        editedText = character.isEnvironment
+          ? `*The surroundings shift subtly in answer to your focus, and the scene settles into a new stillness — ${instruction}.*`
+          : `*${character.name} shifts posture, addressing your point with a fresh tone.* "${origNode.content.replace(/^["*]|["*]$/g, '').trim()} — let us handle this differently: ${instruction}."`;
       } else if (cfg.provider === 'anthropic') {
         const resp = await agentCallAnthropicPlain(cfg, sysPrompt, [{ role: 'user', content: userPrompt }], [], null);
         editedText = resp.text.trim();

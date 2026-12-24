@@ -28,6 +28,8 @@ const I = {
   palette: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="13.5" cy="6.5" r=".5" fill="currentColor"/><circle cx="17.5" cy="10.5" r=".5" fill="currentColor"/><circle cx="8.5" cy="7.5" r=".5" fill="currentColor"/><circle cx="6.5" cy="12.5" r=".5" fill="currentColor"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z"/></svg>',
   masks: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 10s3-4 10-4 10 4 10 4-3 10-10 10S2 10 2 10Z"/><circle cx="8" cy="10" r="1.5"/><circle cx="16" cy="10" r="1.5"/><path d="M9 15c1.5 1 4.5 1 6 0"/></svg>',
   save: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>',
+  env: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 20h18"/><path d="m5 20 5-10 4 7 2-4 3 7"/><circle cx="17" cy="5" r="2"/></svg>',
+  link: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M19 8v6M22 11h-6"/></svg>',
 };
 
 const EMOJIS = ['🧙','🧝','🧛','🧜','🐉','🦊','🐺','🦉','🤖','👾','🕵️','🚀','🌸','🌙','⭐','✨','👑','⚔️','🛡️','🎭','👻','💀','🌌','🔥'];
@@ -302,6 +304,13 @@ function fmtDate(ts) {
 }
 
 const activeChar = () => state.characters.find((c) => c.id === ui.activeCharacterId) || null;
+const regularCharacters = () => (state.characters || []).filter((c) => !c.isEnvironment);
+const environmentCharacter = () => (state.characters || []).find((c) => c.isEnvironment) || null;
+const isEnvironmentChat = (chat) => {
+  if (!chat) return false;
+  const ch = state.characters.find((c) => c.id === chat.characterId);
+  return !!(ch && ch.isEnvironment);
+};
 const activePersona = () => state.personalities.find((p) => p.id === state.settings.activePersonalityId) || state.personalities[0] || null;
 const activePreset = () => state.presets.find((p) => p.id === state.settings.activePresetId) || null;
 
@@ -331,6 +340,9 @@ function activeChat(c) {
 }
 
 function avatarHtml(c, cls = '', zoomable = false, src = null) {
+  if (c && c.isEnvironment) {
+    return `<span class="avatar env-avatar ${cls}">${I.env}</span>`;
+  }
   const img = src || c.avatar || c.image;
   if (img) {
     return `<span class="avatar ${cls}${zoomable ? ' zoomable' : ''}" style="background-image:url('${img}')" title="View image"></span>`;
@@ -407,24 +419,39 @@ function showChat() {
 }
 
 function renderSidebar() {
-  $('#char-list').innerHTML = state.characters.map((c) => `
+  const env = environmentCharacter();
+  const envHtml = env ? `
+    <div class="sidebar-label" style="margin-top:10px">Solo scenes</div>
+    <div class="char-item env-char-item ${ui.activeCharacterId === env.id ? 'active' : ''}" data-id="${env.id}">
+      ${avatarHtml(env)}
+      <span class="ci-text">
+        <span class="ci-name">Environment</span>
+        <span class="ci-tag">No character — you are on your own</span>
+      </span>
+    </div>` : '';
+  $('#char-list').innerHTML = regularCharacters().map((c) => `
     <div class="char-item ${ui.activeCharacterId === c.id ? 'active' : ''}" data-id="${c.id}">
       ${avatarHtml(c)}
       <span class="ci-text">
         <span class="ci-name">${esc(c.name)}</span>
         <span class="ci-tag">${esc(c.note || c.description)}</span>
       </span>
-    </div>`).join('');
+    </div>`).join('') + envHtml;
 }
 
 function renderWelcomeGrid() {
-  $('#welcome-grid').innerHTML = state.characters.map((c) => `
+  $('#welcome-grid').innerHTML = regularCharacters().map((c) => `
     <div class="w-card" data-id="${c.id}">
       ${avatarHtml(c, 'big')}
       <div class="w-name">${esc(c.name)}</div>
       <div class="w-tag">${esc(c.description)}</div>
       <div class="w-chats">${I.chat} ${c.chats.length} chat${c.chats.length === 1 ? '' : 's'}</div>
     </div>`).join('') + `
+    <div class="w-card w-new w-solo" data-solo="1">
+      <span class="w-plus">${I.env}</span>
+      <div class="w-name">Solo environment</div>
+      <div class="w-tag">No character — you are on your own in the scene</div>
+    </div>
     <div class="w-card w-new" data-new="1">
       <span class="w-plus">${I.plus}</span>
       <div class="w-name">Create character</div>
@@ -439,7 +466,18 @@ function renderHeader() {
   const chat = activeChat(c);
   const scenTitle = chat && (chat.scenarioTitle || (chat.scenarioId && state.scenarios.find((s) => s.id === chat.scenarioId)?.title));
   const isMulti = chat && Array.isArray(chat.characterIds) && chat.characterIds.length > 1;
-  if (isMulti) {
+  const editCharBtn = $('#edit-char-btn');
+  if (editCharBtn) editCharBtn.classList.toggle('hidden', !!c.isEnvironment);
+  if (c.isEnvironment) {
+    $('#char-info').innerHTML = `${avatarHtml(c)}
+      <div class="ch-text">
+        <div class="ch-name-row">
+          <span class="ch-name">Environment</span>
+          <span class="ch-scenario-badge ch-env-badge" title="Solo environment chat — no character">${I.env} Solo scene</span>
+        </div>
+        <div class="ch-tag">${esc(chat && chat.title ? chat.title : 'You are on your own — only the environment is described')}</div>
+      </div>`;
+  } else if (isMulti) {
     const groupChars = chat.characterIds.map((id) => state.characters.find((x) => x.id === id)).filter(Boolean);
     const names = groupChars.map((x) => x.name).join(' & ');
     const avatars = groupChars.slice(0, 3).map((x) => avatarHtml(x, 'sm')).join('');
@@ -628,7 +666,7 @@ function msgMetaHtml(n, chat, opts, tag = '') {
 
   const isChar = n.role === 'char';
   const isInj = n.role === 'injection';
-  const isAiEdit = isChar && (state.settings?.aiEditEnabled !== false);
+  const isAiEdit = isChar && !isEnvironmentChat(chat) && (state.settings?.aiEditEnabled !== false);
   const delTitle = isInj ? 'Remove this directive (messages after it stay)' : 'Delete this message and everything after it';
   const acts = `<span class="m-acts">
     <button data-act="copy" title="Copy message text">${I.copy}</button>
@@ -861,6 +899,7 @@ function renderPreviewMarkdown(raw, characterId, customVars = null, customCharNa
 }
 
 function msgHtml(c, p, n, chat) {
+  const envChat = isEnvironmentChat(chat);
   const speakingCharId = n.characterId || chat.characterId;
   const cObj = state.characters.find((x) => x.id === speakingCharId) || c;
   const isMulti = chat && Array.isArray(chat.characterIds) && chat.characterIds.length > 1;
@@ -876,22 +915,28 @@ function msgHtml(c, p, n, chat) {
     </div>`;
   } else if (n.role === 'injection') {
     const dot = n.state === 'pending' ? '<span class="inj-dot" title="Will be sent with the next reply"></span>' : '';
-    body = `<div class="bubble"><span class="inj-tag">${I.zap}<span>Directive</span>${dot}</span>${md(n.content)}</div>`;
+    const attached = (Array.isArray(n.characterIds) ? n.characterIds : []).map((cid) => {
+      const ch = state.characters.find((x) => x.id === cid);
+      if (!ch) return '';
+      return `<span class="inj-attach-chip" title="Saved character attached to this directive">${avatarHtml(ch, 'xs')}<span>${esc(ch.name)}</span></span>`;
+    }).filter(Boolean).join('');
+    body = `<div class="bubble"><span class="inj-tag">${I.zap}<span>Directive</span>${dot}</span>${md(n.content)}${attached ? `<div class="inj-attachments"><span class="inj-attach-label">${I.link} Meet</span>${attached}</div>` : ''}</div>`;
   } else if (n.role === 'scenario') {
     body = `<div class="ms-body">${md(expandTags(n.content, chat.characterId, chat.scenarioId || chat))}</div>`;
   } else {
     /* Character lines render their tags; the user's own text is left alone. */
-    const text = n.role === 'char' ? expandTags(n.content, speakingCharId, chat.scenarioId || chat) : n.content;
+    const text = (n.role === 'char' && !envChat) ? expandTags(n.content, speakingCharId, chat.scenarioId || chat) : n.content;
     const speakerTag = (isMulti && n.role === 'char' && cObj) ? `<div class="msg-speaker-badge"><span>${esc(cObj.name)}</span></div>` : '';
-    body = `<div class="bubble">${speakerTag}${md(text)}</div>`;
+    const envLabel = (envChat && n.role === 'char') ? `<div class="msg-speaker-badge env-speaker-badge"><span>${I.env} Environment</span></div>` : '';
+    body = `<div class="bubble${(envChat && n.role === 'char') ? ' env-bubble' : ''}">${speakerTag}${envLabel}${md(text)}</div>`;
     if (aiEditingId === n.id) {
       body += aiEditBoxHtml(n);
     }
   }
   if (n.role === 'scenario') {
-    return `<div class="msg-scenario-wrap" data-id="${n.id}">
+    return `<div class="msg-scenario-wrap${envChat ? ' env-scenario-wrap' : ''}" data-id="${n.id}">
       <div class="msg-scenario">
-        <div class="ms-head">${I.book}<span>Scenario</span></div>
+        <div class="ms-head">${envChat ? I.env : I.book}<span>${envChat ? 'Environment' : 'Scenario'}</span></div>
         ${body}
       </div>
       ${meta}
@@ -904,27 +949,77 @@ function msgHtml(c, p, n, chat) {
   if (n.role === 'user') {
     return `<div class="msg user${n.pending ? ' pending' : ''}" data-id="${n.id}">${main}${personaAvatarHtml(p, 'sm', true)}</div>`;
   }
-  return `<div class="msg char" data-id="${n.id}">${avatarHtml(cObj, 'sm', true, msgPose && msgPose.thumb)}${main}</div>`;
+  return `<div class="msg char${envChat ? ' env-msg' : ''}" data-id="${n.id}">${avatarHtml(cObj, 'sm', true, msgPose && msgPose.thumb)}${main}</div>`;
 }
 
 let isSteerMode = false;
+let steerAttachedIds = [];
+
+function renderDirectiveAttachMenu() {
+  const menu = $('#directive-attach-menu');
+  if (!menu) return;
+  const chars = regularCharacters();
+  if (!chars.length) {
+    menu.innerHTML = `<div class="menu-title">Attach saved character</div><div class="menu-empty">No saved characters yet.</div>`;
+    return;
+  }
+  menu.innerHTML = `<div class="menu-title">Attach saved character to directive</div>` + chars.map((c) => {
+    const on = steerAttachedIds.includes(c.id);
+    return `<button type="button" class="menu-item ${on ? 'active' : ''}" data-attach-char="${esc(c.id)}">
+      ${avatarHtml(c, 'sm')}
+      <span class="mi-main">
+        <span class="mi-name">${esc(c.name)}</span>
+        <span class="mi-desc">${esc(c.description || c.note || 'Saved character')}</span>
+      </span>
+      ${on ? `<span class="mi-check">${I.check}</span>` : ''}
+    </button>`;
+  }).join('');
+}
+
+function renderDirectiveAttachUI() {
+  const c = activeChar();
+  const chat = c && activeChat(c);
+  const canAttach = isSteerMode && isEnvironmentChat(chat);
+  const wrap = $('#directive-attach-wrap');
+  if (wrap) wrap.classList.toggle('hidden', !canAttach);
+  if (!canAttach && wrap) {
+    const menu = $('#directive-attach-menu');
+    if (menu) menu.classList.remove('open');
+  }
+  const btn = $('#directive-attach-btn');
+  if (btn) btn.classList.toggle('active', steerAttachedIds.length > 0);
+  const chips = $('#directive-attach-chips');
+  if (!chips) return;
+  const attached = steerAttachedIds.map((id) => regularCharacters().find((x) => x.id === id)).filter(Boolean);
+  if (!canAttach || !attached.length) {
+    chips.classList.add('hidden');
+    chips.innerHTML = '';
+    return;
+  }
+  chips.classList.remove('hidden');
+  chips.innerHTML = `<span class="dac-label">${I.link} Attached to directive</span>` + attached.map((ch) => `
+    <span class="dac-chip">${avatarHtml(ch, 'xs')}<span>${esc(ch.name)}</span><button type="button" data-detach-char="${esc(ch.id)}" aria-label="Remove ${esc(ch.name)}">×</button></span>`).join('');
+}
 
 function setSteerMode(active) {
   isSteerMode = active;
+  if (!isSteerMode) steerAttachedIds = [];
   const btn = $('#composer-actions-btn');
   const input = $('#msg-input');
   const sendBtn = $('#send-btn');
   if (btn) btn.classList.toggle('active', isSteerMode);
   if (input) {
     input.classList.toggle('steer-mode', isSteerMode);
+    const env = isEnvironmentChat(activeChar() && activeChat(activeChar()));
     input.placeholder = isSteerMode
-      ? 'Direct the scene (OOC): What should happen next? (e.g. A storm suddenly rolls in...)'
+      ? (env ? 'Direct the scene (OOC): e.g. I meet a stranger — attach a saved character to bring them in...' : 'Direct the scene (OOC): What should happen next? (e.g. A storm suddenly rolls in...)')
       : 'Say something...';
   }
   if (sendBtn) {
     sendBtn.classList.toggle('steer-send', isSteerMode);
     sendBtn.title = isSteerMode ? 'Send directive (OOC)' : 'Send message';
   }
+  renderDirectiveAttachUI();
 }
 
 function updateComposerButtons() {
@@ -963,7 +1058,7 @@ function updateComposerButtons() {
         if (cdGen) cdGen.innerHTML = `<span>Generate reply now</span> ${cdArrow}`;
       } else if (isUserTip) {
         const isMulti = chat && Array.isArray(chat.characterIds) && chat.characterIds.length > 1;
-        const responder = isMulti ? 'the characters' : (c ? c.name : 'the character');
+        const responder = isEnvironmentChat(chat) ? 'the environment' : (isMulti ? 'the characters' : (c ? c.name : 'the character'));
         if (cdIcon) cdIcon.innerHTML = I.user;
         if (cdText) cdText.textContent = `Response ready · Let ${responder} reply to your message`;
         if (cdGen) cdGen.innerHTML = `<span>Generate reply now</span> ${cdArrow}`;
@@ -1035,6 +1130,7 @@ function renderChat(opts = {}) {
     sc.scrollTop = sc.scrollHeight;
   }
   updateComposerButtons();
+  renderDirectiveAttachUI();
 }
 
 async function openCharacter(id, chatId) {
@@ -1042,6 +1138,7 @@ async function openCharacter(id, chatId) {
   const c = state.characters.find((x) => x.id === id);
   if (!c) return;
   ui.activeCharacterId = id;
+  steerAttachedIds = [];
   let ch = null;
   if (chatId) {
     ch = c.chats.find((x) => x.id === chatId);
@@ -1052,6 +1149,11 @@ async function openCharacter(id, chatId) {
     if (ch) ui.activeChatIds[c.id] = ch.id;
   }
   if (!ch) {
+    if (c.isEnvironment) {
+      closeSidebar();
+      openSoloModal();
+      return;
+    }
     const allowed = state.scenarios.filter((s) => isScenarioAllowed(s, c.id));
     ch = await createChatFor(c, allowed.length > 0 ? allowed[0].id : null);
   }
@@ -1059,7 +1161,40 @@ async function openCharacter(id, chatId) {
   closeSidebar();
   renderSidebar();
   renderChat();
-  loadPoses(id);
+  if (!c.isEnvironment) loadPoses(id);
+}
+
+function openSoloModal() {
+  const ta = $('#solo-env-input');
+  if (ta) ta.value = '';
+  closeMenus();
+  openModal('modal-solo-chat');
+  setTimeout(() => { if (ta) ta.focus(); }, 80);
+}
+
+async function startSoloChat() {
+  const ta = $('#solo-env-input');
+  const envText = ta ? ta.value.trim() : '';
+  if (!envText) { toast('Describe the environment first'); return; }
+  const env = environmentCharacter();
+  if (!env) { toast('Solo environment is not available'); return; }
+  const btn = $('#solo-start-btn');
+  if (btn) btn.disabled = true;
+  try {
+    ui.activeCharacterId = env.id;
+    const ch = await createChatFor(env, null, { scenario: envText });
+    ui.activeChatIds[env.id] = ch.id;
+    saveUi();
+    closeModal('modal-solo-chat');
+    closeSidebar();
+    renderSidebar();
+    renderChat();
+    renderChatsMenu();
+  } catch (e) {
+    toast(e.message);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
 }
 
 async function createChatFor(c, scenarioId = null, initialScenarioContent = null, characterIds = null) {
@@ -1086,6 +1221,7 @@ async function createChatFor(c, scenarioId = null, initialScenarioContent = null
 async function newChat() {
   const c = activeChar();
   if (!c) return;
+  if (c.isEnvironment) { openSoloModal(); return; }
   openScenarioPicker(c);
 }
 
@@ -1106,7 +1242,16 @@ async function delChat(id) {
   if (ui.activeChatIds[c.id] === id) {
     const next = c.chats.slice().sort((a, b) => b.updatedAt - a.updatedAt)[0];
     if (next) ui.activeChatIds[c.id] = next.id;
-    else await createChatFor(c);
+    else if (c.isEnvironment) {
+      ui.activeChatIds[c.id] = null;
+      saveUi();
+      renderSidebar();
+      renderChat();
+      renderChatsMenu();
+      openSoloModal();
+      toast('Chat deleted');
+      return;
+    } else await createChatFor(c);
   }
   saveUi();
   renderChat();
@@ -1121,9 +1266,10 @@ function mergeChat(chat, fresh) {
   if ('poseId' in fresh) chat.poseId = fresh.poseId || null;
 }
 
-function pushOptimistic(chat, role, content) {
+function pushOptimistic(chat, role, content, extra = null) {
   const parent = tipNode(chat) || chat.tree.nodes.root;
   const node = { id: 'tmp-' + uid(), role, content, parent: parent.id, children: [], active: 0, createdAt: now(), pending: true, state: role === 'injection' ? 'pending' : undefined };
+  if (extra && Array.isArray(extra.characterIds) && extra.characterIds.length) node.characterIds = extra.characterIds.slice();
   chat.tree.nodes[node.id] = node;
   parent.children.push(node.id);
   parent.active = parent.children.length - 1;
@@ -1188,11 +1334,14 @@ async function sendInjection() {
   msgInputManualHeight = 0;
   ta.style.height = '';
   autoGrow();
-  const tmp = pushOptimistic(chat, 'injection', text);
+  const attachedIds = isEnvironmentChat(chat) ? steerAttachedIds.slice() : [];
+  const tmp = pushOptimistic(chat, 'injection', text, attachedIds.length ? { characterIds: attachedIds } : null);
   renderChat();
   try {
-    const r = await api(`/chats/${chat.id}/messages`, { method: 'POST', body: JSON.stringify({ role: 'injection', content: text }) });
+    const r = await api(`/chats/${chat.id}/messages`, { method: 'POST', body: JSON.stringify({ role: 'injection', content: text, characterIds: attachedIds }) });
     mergeChat(chat, r.chat);
+    steerAttachedIds = [];
+    renderDirectiveAttachUI();
     toast('Directive queued — it will steer the next reply');
   } catch (e) {
     popOptimistic(chat, tmp);
@@ -1651,6 +1800,7 @@ function toggleMenu(wrapId) {
     if (wrapId === 'more-wrap') renderMoreMenu();
     if (wrapId === 'bg-wrap') renderBgMenu();
     if (wrapId === 'composer-actions-wrap') renderComposerActionsMenu();
+    if (wrapId === 'directive-attach-wrap') renderDirectiveAttachMenu();
     menu.classList.add('open');
   }
 }
@@ -1677,6 +1827,7 @@ function renderChatsMenu() {
   const menu = $('#chats-menu');
   if (!c) { menu.innerHTML = ''; return; }
   const chat = activeChat(c);
+  const isEnv = !!c.isEnvironment;
   const msgCount = chat ? pathOf(chat.tree).filter((n) => n.role !== 'scenario' && n.role !== 'root').length : 0;
   const extraChatActs = (chat && msgCount >= 2) ? `
     <div class="menu-sep"></div>
@@ -1685,8 +1836,8 @@ function renderChatsMenu() {
     <button class="menu-item" id="cm-gen-title">${I.sparkles}<span>Generate new title</span></button>
   ` : '';
   menu.innerHTML = `
-    <button class="menu-item primary" id="cm-new">${I.plus}<span>New chat</span></button>
-    <div class="menu-title">Chats with ${esc(c.name)}</div>
+    <button class="menu-item primary" id="cm-new">${I.plus}<span>${isEnv ? 'New solo scene' : 'New chat'}</span></button>
+    <div class="menu-title">${isEnv ? 'Solo scenes' : `Chats with ${esc(c.name)}`}</div>
     ${c.chats.slice().sort((a, b) => b.updatedAt - a.updatedAt).map((ch) => {
       const sTitle = ch.scenarioTitle || (ch.scenarioId && state.scenarios.find((s) => s.id === ch.scenarioId)?.title);
       return `
@@ -3388,7 +3539,7 @@ function renderMoreMenu() {
         ${pr && p.id === pr.id ? `<span class="mi-check">${I.check}</span>` : ''}
       </button>`).join('')}
     <div class="menu-sep"></div>
-    ${c ? `<button class="menu-item" id="mf-edit-char">${I.pencil}<span>Edit ${esc(c.name)}</span></button>` : ''}
+    ${c && !c.isEnvironment ? `<button class="menu-item" id="mf-edit-char">${I.pencil}<span>Edit ${esc(c.name)}</span></button>` : ''}
     <button class="menu-item" id="mf-agent">${I.sparkles}<span>AI Agent</span></button>
     <button class="menu-item" id="mf-manage-presets">${I.gear}<span>Manage presets</span></button>
     <button class="menu-item" id="mf-settings">${I.gear}<span>Settings</span></button>`;
@@ -3763,7 +3914,8 @@ function renderSeCharActiveCard() {
   const switchBtn = $('#se-char-switch-btn-text');
   if (!card || !title || !desc || !switchBtn) return;
 
-  const char = (state.characters || []).find((c) => c.id === seVarsSelectedCharId) || state.characters[0];
+  const chars = regularCharacters();
+  const char = chars.find((c) => c.id === seVarsSelectedCharId) || chars[0];
   if (char) {
     card.classList.add('is-selected');
     title.textContent = char.name;
@@ -3798,7 +3950,7 @@ function renderSeCharCards(query = '') {
   const container = $('#se-char-cards-scroll');
   if (!container) return;
   const q = (query || '').trim().toLowerCase();
-  let characters = state.characters || [];
+  let characters = regularCharacters();
   if (q) {
     characters = characters.filter((c) =>
       c.name.toLowerCase().includes(q) ||
@@ -3885,7 +4037,8 @@ function renderSeVarsForm() {
   const banner = $('#se-vars-status-banner');
   if (!form) return;
 
-  const char = state.characters.find((x) => x.id === seVarsSelectedCharId) || state.characters[0];
+  const chars = regularCharacters();
+  const char = chars.find((x) => x.id === seVarsSelectedCharId) || chars[0];
   if (!char) {
     form.innerHTML = `<div class="prow-desc" style="padding:16px;text-align:center">No characters found. Create a character first.</div>`;
     if (banner) banner.className = 'ce-scen-status-banner hidden';
@@ -4006,7 +4159,7 @@ function openScenarioModal(sc = null) {
   $('#se-notes').value = sc ? (sc.specialNotes || '') : '';
   $('#se-content').value = sc ? sc.content : '';
 
-  const initialCharId = pickScenarioChar ? pickScenarioChar.id : (ui.activeCharacterId || (state.characters[0] ? state.characters[0].id : null));
+  const initialCharId = pickScenarioChar ? pickScenarioChar.id : (ui.activeCharacterId && regularCharacters().some((c) => c.id === ui.activeCharacterId) ? ui.activeCharacterId : (regularCharacters()[0] ? regularCharacters()[0].id : null));
   seVarsSelectedCharId = initialCharId;
 
   const editBox = $('#se-content');
@@ -4322,7 +4475,7 @@ function openGroupChatModal() {
   selectedGroupCharIds = new Set();
   const grid = $('#mc-char-grid');
   if (!grid) return;
-  grid.innerHTML = (state.characters || []).map((c) => `
+  grid.innerHTML = regularCharacters().map((c) => `
     <div class="mc-char-item" data-char-id="${esc(c.id)}">
       <div class="mc-char-check"></div>
       ${avatarHtml(c, 'sm')}
@@ -4359,7 +4512,7 @@ let pickCharScenario = null;
 function renderPcList(query = '') {
   if (!pickCharScenario) return;
   const q = (query || '').trim().toLowerCase();
-  let allowed = state.characters.filter((c) => isScenarioAllowed(pickCharScenario, c.id));
+  let allowed = regularCharacters().filter((c) => isScenarioAllowed(pickCharScenario, c.id));
   if (q) {
     allowed = allowed.filter((c) =>
       c.name.toLowerCase().includes(q) ||
@@ -4717,6 +4870,8 @@ function wireEvents() {
   $('#tab-scenarios-btn').addEventListener('click', () => switchSidebarTab('scenarios'));
   $('#tab-personas-btn')?.addEventListener('click', () => switchSidebarTab('personas'));
   $('#new-char-btn').addEventListener('click', () => openCharModal(null));
+  $('#new-solo-chat-btn')?.addEventListener('click', openSoloModal);
+  $('#solo-start-btn')?.addEventListener('click', startSoloChat);
   $('#new-scenario-btn').addEventListener('click', () => openScenarioModal(null));
   $('#new-persona-btn')?.addEventListener('click', () => openPersonaModal());
 
@@ -4743,6 +4898,7 @@ function wireEvents() {
     { id: '#sa-idea-input', min: 54, max: 180 },
     { id: '#sa-refine-input', min: 54, max: 180 },
     { id: '#sa-draft-scenario', min: 88, max: 260 },
+    { id: '#solo-env-input', min: 120, max: 320 },
   ];
   for (const item of autoTextareas) {
     const el = $(item.id);
@@ -4784,7 +4940,7 @@ function wireEvents() {
   $('#char-info')?.addEventListener('click', (e) => {
     if (e.target.closest('.avatar')) return;
     const c = activeChar();
-    if (c) openCharModal(c);
+    if (c && !c.isEnvironment) openCharModal(c);
   });
 
   // Import & Export buttons
@@ -4853,6 +5009,7 @@ function wireEvents() {
     if (sc) openScenarioModal(sc);
   });
   $('#welcome-grid').addEventListener('click', (e) => {
+    if (e.target.closest('[data-solo]')) { openSoloModal(); return; }
     if (e.target.closest('[data-new]')) { openCharModal(null); return; }
     const card = e.target.closest('.w-card');
     if (card) {
@@ -5414,7 +5571,7 @@ function wireEvents() {
     } catch (err) { console.error('Background setting failed:', err.message); }
   });
   $('#settings-btn').addEventListener('click', () => { closeMenus(); openSettings(); });
-  $('#edit-char-btn').addEventListener('click', () => { closeMenus(); const c = activeChar(); if (c) openCharModal(c); });
+  $('#edit-char-btn').addEventListener('click', () => { closeMenus(); const c = activeChar(); if (c && !c.isEnvironment) openCharModal(c); });
 
   $('#more-menu').addEventListener('click', (e) => {
     const pid = e.target.closest('[data-pid]');
@@ -5657,6 +5814,24 @@ function wireEvents() {
     }
   });
   $('#composer-actions-btn')?.addEventListener('click', () => toggleMenu('composer-actions-wrap'));
+  $('#directive-attach-btn')?.addEventListener('click', () => toggleMenu('directive-attach-wrap'));
+  $('#directive-attach-menu')?.addEventListener('click', (e) => {
+    const item = e.target.closest('[data-attach-char]');
+    if (!item) return;
+    const cid = item.dataset.attachChar;
+    if (!cid) return;
+    if (steerAttachedIds.includes(cid)) steerAttachedIds = steerAttachedIds.filter((x) => x !== cid);
+    else steerAttachedIds.push(cid);
+    renderDirectiveAttachMenu();
+    renderDirectiveAttachUI();
+  });
+  $('#directive-attach-chips')?.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-detach-char]');
+    if (!btn) return;
+    steerAttachedIds = steerAttachedIds.filter((x) => x !== btn.dataset.detachChar);
+    renderDirectiveAttachMenu();
+    renderDirectiveAttachUI();
+  });
   $('#composer-actions-menu')?.addEventListener('click', (e) => {
     if (e.target.closest('[data-act="steer"]')) {
       setSteerMode(!isSteerMode);
