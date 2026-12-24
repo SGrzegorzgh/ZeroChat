@@ -43,29 +43,16 @@ Instructions, architecture guide, and operational conventions for AI agents and 
 
 ```text
 ~/ZeroChat
-├── package.json       # Project metadata and start script (0 dependencies)
-├── .gitignore         # Ignores aichat.db*, backups/, and node_modules/
-├── README.md          # User documentation, feature overview, and quickstart
+├── package.json     # Project metadata and start script (0 dependencies)
+├── .gitignore       # Ignores aichat.db*, backups/, and node_modules/
+├── README.md        # User documentation, feature overview, and quickstart
 ├── migrate-scenarios.js # Database migration script: backups DB & splits characters and scenarios
-├── server.js          # Native HTTP server, REST/SSE routing, LLM streaming, pose agent & build agent
-├── db.js              # SQLite schema, tree management, backups, export/import
-├── index.html         # Minimal app shell for the reimagined frontend
-├── styles.css         # Complete dark/light design system, components, responsive chat UI
-├── app.js             # Frontend entry — imports ./js/main.js
-└── js/
-    ├── main.js        # Hash router, sidebar, command palette (Ctrl/Cmd+K), global events
-    ├── core.js        # Icons, modal stack, popovers, toasts, confirm, image processing
-    ├── api.js         # Bootstrap, REST/SSE helpers, state, theme/UI persistence, poses
-    ├── markdown.js    # Roleplay markdown renderer, macro/tag expansion and previews
-    ├── render.js      # Shared avatars, empty states, export helpers
-    ├── views.js       # Home/conversations, Characters, Scenarios, Personas libraries
-    ├── launcher.js    # Unified new-story flows: Character, Solo environment, Group scene
-    ├── chat.js        # Chat surface, branch tree UI, streaming, composer, directives
-    ├── editors.js     # Character (+ poses), Scenario, Persona, Preset editor sheets
-    ├── settings.js    # Settings pages: AI, presets, appearance, features, backup/data
-    ├── modelpick.js   # Provider model list fetch and suggestions
-    ├── import.js      # JSON backup/card import dialog
-    └── agent.js       # Built-in Build Agent drawer (SSE streaming, tools, attachments)
+├── server.js       # Native HTTP server, REST/SSE routing, LLM streaming & pose agent & build agent
+├── db.js           # SQLite database schema, tree management, backups, export/import
+├── index.html       # Single-page application markup and tabbed modal dialogs
+├── app.js           # Client-side state, UI rendering, branch navigation, SSE stream consumer & agent drawer
+├── styles.css       # Complete dark-mode design system, glassmorphism, responsive styles
+└── AGENTS.md        # Agent and developer guidelines (this document)
 ```
 
 ### Detailed Component Roles
@@ -76,37 +63,29 @@ Instructions, architecture guide, and operational conventions for AI agents and 
   - LLM client integrations for OpenAI-compatible APIs (`/v1/chat/completions`) and Anthropic (`/v1/messages`).
   - Dynamic Pose Director Agent (`runPoseAgent`) using Jev (a fast, low-cost decision model via OpenRouter Decisions API or custom OpenAI-compatible provider) to select matching character poses.
   - Built-in AI Build Agent: `runAgentChat` tool-calling loop, `agentToolDefs`/`runAgentTool` tool set, `buildAgentSystem` live-context system prompt, and `/api/agent/*` routes.
-  - Chat rename endpoint (`POST /api/chats/:id/rename`).
 - **`db.js`**:
   - `DatabaseSync` initialization, WAL configuration, and graceful checkpointing on shutdown.
   - Database snapshot backup engine: automated backups to `backups/` on startup and prior to destructive actions.
   - Chat tree data structures, tree path algorithms (`pathNodes`, `treeTip`, `poseOnPath`, `activeChildId`).
   - Universal Export/Import engine (`exportData`, `importData`) supporting JSON card backups.
-  - Hidden built-in environment character (`env-solo`) anchoring character-less solo environment chats; excluded from rosters/exports.
-  - `is_environment` additive column + compatibility with older databases/missing columns.
   - Agent conversation log (`agent_messages` table + `getAgentMessages`/`addAgentMessage`/`clearAgentMessages`).
   - Idempotent database seeder (`seedIfEmpty`) providing demo characters and conversations without collision.
 - **`index.html`**:
-  - Minimal accessible shell: sidebar/main roots, Build Agent drawer chrome, modal/palette/toast roots.
-- **`js/main.js`**:
-  - Hash-based routing (`#/home`, `#/chat/:id`, `#/characters`, `#/scenarios`, `#/personas`, `#/settings/:tab`).
-  - Renders the unified sidebar (library nav, recent chats, active persona/preset, theme toggle).
-  - Command palette (Ctrl/Cmd+K) searching conversations, characters, scenarios, personas and actions.
-- **`js/chat.js`**:
-  - Branching chat surface with scenario/environment cards, message actions, inline edit, AI rewrite, variants, regenerate/delete, directives.
-  - SSE streaming with optimistic messages, group-turn beat updates, pose events, generation recovery.
-  - Composer tools: Steer scene (OOC), Respond as me, Let a character speak, attach saved characters to solo directives.
-  - Dynamic background crossfade with split/single modes and pose-aware backdrop.
-- **`js/launcher.js`**:
-  - Unified new story modal: Character (open/signature/AI/scenario openings), Solo environment, Group scene.
-  - Missing-variable step for scenarios and AI-generated opening flows.
-- **`js/editors.js`**:
-  - Right-side sheets for Character (profile/signature scene/variables/poses), Scenario (write/variables/preview), Persona and Preset.
-  - Automatic center-cropped square thumbs + scaled full images via canvas (`core.processImageFile`).
-- **`js/settings.js`**:
-  - Settings tabs for AI Connection, AI Presets, Appearance & Visuals (dark/light theme + accents + poses/background), Features & Chats, Backup & Data.
-- **`js/agent.js`**:
-  - Build Agent drawer: streamed replies, tool cards, image results, attachments, revert/delete/regenerate, resizable width.
+  - Semantic SPA layout: `#sidebar` (Characters, Scenarios, Personas), `#welcome`, `#chat-view`, `#chat-header`, `#composer`.
+  - Consolidated header with character details, chats drawer pill, active persona badge, AI preset pill, and settings button.
+  - Tabbed modal dialogs: `#modal-settings` (AI Connection, Visuals & Poses, Presets, Backup & Data, Features), `#modal-persona`, `#modal-char`, `#modal-poses`, `#modal-crop`, `#modal-preset`, `#modal-scenario`, `#modal-pick-scenario`, `#modal-pick-char`.
+- **`app.js`**:
+  - Client state store (`state = { characters, personalities, presets, settings, poses }`).
+  - Auto-growing textareas with touch-friendly drag resize handles.
+  - Steer Scene (OOC) directive flow, "Respond as me", and the interactive response banner.
+  - Branch navigation controls (`< x / y >`) for editing and regenerating message trees.
+  - Dynamic background pose renderer and canvas-based avatar/pose image cropper.
+  - AI Agent drawer (`#agent-drawer`): SSE tool-card feed, busy/status bar, clear-with-confirm, and site-state refresh.
+- **`styles.css`**:
+  - Modern dark aesthetic with CSS variables (`--bg`, `--accent`, `--act-dim`, etc.).
+  - Responsive layout for desktop and mobile with non-overflowing tab bars.
+
+---
 
 ## 4. Key Subsystems & Architecture
 

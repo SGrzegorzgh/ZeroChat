@@ -3697,14 +3697,6 @@ function parseOpeningGeneration(text, characters) {
       return send(res, 400, { error: e.message });
     }
   }
-  if ((m = p.match(/^\/api\/chats\/([\w-]+)\/rename$/)) && req.method === 'POST') {
-    const chat = db.getChat(m[1]);
-    if (!chat) return send(res, 404, { error: 'Chat not found' });
-    const title = String(body.title || '').trim();
-    if (!title) return send(res, 400, { error: 'Title is required' });
-    db.renameChat(chat.id, title, false);
-    return send(res, 200, { chat: db.getChat(chat.id) });
-  }
   if ((m = p.match(/^\/api\/chats\/([\w-]+)$/)) && req.method === 'DELETE') {
     return send(res, 200, db.deleteChat(m[1]));
   }

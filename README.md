@@ -34,9 +34,7 @@ A pocket product manager that sees your whole site and can *actually do the work
 - **Providers** — OpenRouter, OpenAI, Anthropic, Ollama and any OpenAI-compatible `/v1` endpoint (LM Studio, vLLM, ...). Streaming replies, tool calling, image endpoints.
 - **Everything stays local** — conversations, trees, images and settings live in an embedded SQLite database (`aichat.db`) with WAL journaling. Automated snapshot backups (on startup and before every destructive action) go to `backups/`.
 - **Universal export & import** — one JSON format covers full backups, single character cards (including poses and artwork) and scenarios; imports run inside a transaction with a snapshot taken first.
-- **Reimagined, responsive UI** — an editorial dark theme with a warm light alternative, collapsible navigation, unified story launcher, command palette (`Ctrl/Cmd K`), right-side editor sheets, toasts, and a full mobile layout. Zero dependencies and zero build step.
-- **Solo environment chats** — character-less chats where the AI narrates only the environment. Attach saved characters to an OOC directive and their persona/variables/signature scene are sent so you can meet them in the scene.
-- **Unified chat library & search** — every conversation (character, group, solo environment) in one searchable home, plus per-character history, inline rename and quick resume.
+- **Responsive, dependency-free UI** — dark glassmorphism design that works equally well on a desktop and a phone: the mobile header folds persona, presets and editing into one ⋯ menu, drawers replace popups, textareas auto-grow with touch-friendly drag handles, and modals are always custom (no browser dialogs anywhere).
 
 ---
 
