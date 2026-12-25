@@ -588,6 +588,7 @@ const SETTINGS_DEFAULTS = {
   model: 'anthropic/claude-3.5-sonnet',
   temperature: 0.8,
   bgOpacity: 0.35,
+  bgDim: 0.35,
   bgBlur: 0,
   panelBlur: 0,
   panelDim: 1,
@@ -672,7 +673,7 @@ function getSettings() {
 function updateSettings(patch) {
   const allowed = [
     'provider', 'baseUrl', 'apiKey', 'model', 'temperature', 'activePersonalityId', 'activePresetId',
-    'bgOpacity', 'bgBlur', 'panelBlur', 'panelDim', 'actionDim', 'bgMode', 'bgSingleCharId', 'bgFit', 'poseAgent', 'poseProvider', 'poseBaseUrl', 'poseApiKey',
+    'bgOpacity', 'bgDim', 'bgBlur', 'panelBlur', 'panelDim', 'actionDim', 'bgMode', 'bgSingleCharId', 'bgFit', 'poseAgent', 'poseProvider', 'poseBaseUrl', 'poseApiKey',
     'poseModel', 'poseLikelihood', 'poseRecheck', 'poseContextCount', 'agentImageModel', 'agentImageEditModel',
     'agentImageBaseUrl', 'agentImageApiKey', 'agentReasoning',
     'agentOverride', 'agentProvider', 'agentBaseUrl', 'agentApiKey', 'agentModel', 'agentMaxIterations',
@@ -684,6 +685,7 @@ function updateSettings(patch) {
     if (!(k in patch)) continue;
     let v = patch[k];
     if (k === 'bgOpacity') v = clamp(v, 0, 1, 0.35);
+    if (k === 'bgDim') v = clamp(v, 0, 1, 0.35);
     if (k === 'bgBlur') v = clamp(v, 0, 24, 0);
     if (k === 'panelBlur') v = clamp(v, 0, 24, 0);
     if (k === 'panelDim') v = clamp(v, 0, 1, 1);

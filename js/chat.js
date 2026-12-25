@@ -199,7 +199,7 @@ function nodeActions(n, chat) {
   return `<span class="msg-actions">${actions.join('')}</span>`;
 }
 
-function editBoxHtml(n) {
+function editBoxHtml(n, extraMeta = '') {
   return `<div class="edit-box">
     <textarea id="inline-edit-ta" data-edit-id="${esc(n.id)}" rows="3" aria-label="Edit message">${esc(n.content)}</textarea>
     <div class="edit-box-actions">
@@ -207,6 +207,7 @@ function editBoxHtml(n) {
       <button type="button" class="btn btn-ghost btn-sm" data-action="chat-edit-cancel">Cancel</button>
       <button type="button" class="btn btn-primary btn-sm" data-action="chat-edit-save" data-id="${esc(n.id)}">${icon('check')} Save</button>
     </div>
+    ${extraMeta}
   </div>`;
 }
 function aiEditBoxHtml(n) {
@@ -269,13 +270,15 @@ function nodeHtml(n, chat, p) {
 
   if (n.role === 'user') {
     const p2 = activePersona();
-    const body = editing ? editBoxHtml(n) : `<div class="bubble user-bubble">${md(expandTags(n.content, chat.characterId, chat.scenarioId || chat))}</div>`;
+    const meta = `<div class="node-meta">${nav}${actions}</div>`;
+    const body = editing
+      ? editBoxHtml(n, meta)
+      : `<div class="bubble user-bubble">${md(expandTags(n.content, chat.characterId, chat.scenarioId || chat))}${meta}</div>`;
     return `<article class="node user-node${n.pending ? ' is-pending' : ''}" data-id="${esc(n.id)}">
       <div class="node-body user-body">
         <div class="node-main">
           ${body}
           ${aiEditing ? aiEditBoxHtml(n) : ''}
-          <div class="node-meta">${nav}${actions}</div>
         </div>
         <div class="node-avatar">${personaAvatar(p2, { size: 'sm', zoom: true })}</div>
       </div>
@@ -289,8 +292,11 @@ function nodeHtml(n, chat, p) {
   const avatarSrc = poseThumb(pose) || null;
   const speakerBadge = multi && !isEnvSpeaker ? `<div class="speaker-badge">${esc(speaker.name)}</div>` : '';
   const content = expandTags(n.content, isEnvSpeaker ? chat.characterId : speaker.id, chat.scenarioId || chat, null, { charName: speaker.name });
-  const body = editing ? editBoxHtml(n) : `<div class="bubble char-bubble">${speakerBadge}<div class="rich-text">${md(content)}</div></div>`;
   const poseChip = pose ? `<span class="pose-chip" title="Pose on screen">${icon('image')} ${esc(pose.name)}</span>` : '';
+  const meta = `<div class="node-meta">${nav}${poseChip}${actions}</div>`;
+  const body = editing
+    ? editBoxHtml(n, meta)
+    : `<div class="bubble char-bubble">${speakerBadge}<div class="rich-text">${md(content)}</div>${meta}</div>`;
   const envLabel = isEnvSpeaker ? `<span class="speaker-label env-label">${icon('env')} Environment</span>` : '';
   return `<article class="node char-node${isEnvSpeaker ? ' is-env' : ''}${n.pending ? ' is-pending' : ''}" data-id="${esc(n.id)}">
     <div class="node-body">
@@ -299,7 +305,6 @@ function nodeHtml(n, chat, p) {
         ${envLabel}
         ${body}
         ${aiEditing ? aiEditBoxHtml(n) : ''}
-        <div class="node-meta">${nav}${poseChip}${actions}</div>
       </div>
     </div>
   </article>`;

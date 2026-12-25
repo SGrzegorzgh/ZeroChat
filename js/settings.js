@@ -264,6 +264,7 @@ function appearanceTabHtml() {
   const posePct = Math.round((Number.isFinite(+s.poseLikelihood) ? +s.poseLikelihood : 0.6) * 100);
   const ctx = Number.isFinite(+s.poseContextCount) ? +s.poseContextCount : 3;
   const opPct = Math.round((Number.isFinite(+s.bgOpacity) ? +s.bgOpacity : 0.35) * 100);
+  const bgDim = Math.round((Number.isFinite(+s.bgDim) ? +s.bgDim : 0.35) * 100);
   const blur = Number.isFinite(+s.bgBlur) ? +s.bgBlur : 0;
   const panelBlur = Number.isFinite(+s.panelBlur) ? +s.panelBlur : 0;
   const panelDim = Math.round((Number.isFinite(+s.panelDim) ? +s.panelDim : 1) * 100);
@@ -298,6 +299,7 @@ function appearanceTabHtml() {
     <section class="settings-card">
       <div class="card-head"><h3>Chat background &amp; readability</h3><p>Control how character artwork sits behind the conversation.</p></div>
       <div class="field"><label for="set-bg-op">Background opacity <span class="range-val" id="set-bg-op-val">${opPct}%</span></label><input id="set-bg-op" type="range" min="0" max="100" step="1" value="${opPct}"><p class="field-hint">0% hides the backdrop completely.</p></div>
+      <div class="field"><label for="set-bg-dim">Background image darkening <span class="range-val" id="set-bg-dim-val">${bgDim}%</span></label><input id="set-bg-dim" type="range" min="0" max="100" step="1" value="${bgDim}"><p class="field-hint">Darkens the whole background artwork behind the chat windows. 0% leaves the image untouched; higher values make the scene calmer and darker.</p></div>
       <div class="field"><label for="set-bg-blur">Background image blur <span class="range-val" id="set-bg-blur-val">${blur}px</span></label><input id="set-bg-blur" type="range" min="0" max="24" step="1" value="${blur}"><p class="field-hint">Blur applied to the artwork itself. 0 keeps the image sharp.</p></div>
       <div class="field"><label for="set-panel-blur">Chat window blur (glass panels) <span class="range-val" id="set-panel-blur-val">${panelBlur}px</span></label><input id="set-panel-blur" type="range" min="0" max="24" step="1" value="${panelBlur}"><p class="field-hint">Blur behind chat bars, bubbles, scenario cards and the composer. 0 keeps the artwork crisp behind them; default 0px.</p></div>
       <div class="field"><label for="set-panel-dim">Chat window darkening <span class="range-val" id="set-panel-dim-val">${panelDim}%</span></label><input id="set-panel-dim" type="range" min="0" max="100" step="1" value="${panelDim}"><p class="field-hint">How much dark tint the chat bars, cards, bubbles and composer add over the artwork. 100% is the original rich dark glass; lower values let the background image show through brighter, and 0% removes the tint.</p></div>
@@ -329,11 +331,13 @@ function initAppearanceTab(root) {
     if (ctxLabel) ctxLabel.textContent = v === 0 ? 'Latest reply only' : `${v} message${v === 1 ? '' : 's'}`;
   });
   pct('#set-bg-op', '#set-bg-op-val');
+  pct('#set-bg-dim', '#set-bg-dim-val');
   pct('#set-bg-blur', '#set-bg-blur-val', 'px');
   pct('#set-panel-blur', '#set-panel-blur-val', 'px');
   pct('#set-panel-dim', '#set-panel-dim-val');
   pct('#set-act-dim', '#set-act-dim-val');
   q('#set-bg-op')?.addEventListener('input', (e) => document.documentElement.style.setProperty('--bg-op', String(Number(e.target.value) / 100)));
+  q('#set-bg-dim')?.addEventListener('input', (e) => document.documentElement.style.setProperty('--bg-dim', String(Number(e.target.value) / 100)));
   q('#set-bg-blur')?.addEventListener('input', (e) => document.documentElement.style.setProperty('--bg-blur', e.target.value + 'px'));
   q('#set-panel-blur')?.addEventListener('input', (e) => document.documentElement.style.setProperty('--panel-blur', e.target.value + 'px'));
   q('#set-panel-dim')?.addEventListener('input', (e) => document.documentElement.style.setProperty('--panel-dim', String(Number(e.target.value) / 100)));
@@ -352,6 +356,7 @@ function initAppearanceTab(root) {
         poseLikelihood: Number(q('#set-pose-like').value) / 100,
         poseContextCount: Number(q('#set-pose-ctx').value),
         bgOpacity: Number(q('#set-bg-op').value) / 100,
+        bgDim: Number(q('#set-bg-dim').value) / 100,
         bgBlur: Number(q('#set-bg-blur').value),
         panelBlur: Number(q('#set-panel-blur').value),
         panelDim: Number(q('#set-panel-dim').value) / 100,
