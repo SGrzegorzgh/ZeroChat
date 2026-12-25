@@ -302,10 +302,7 @@ function appearanceTabHtml() {
       <div class="field"><label for="set-panel-blur">Chat window blur (glass panels) <span class="range-val" id="set-panel-blur-val">${panelBlur}px</span></label><input id="set-panel-blur" type="range" min="0" max="24" step="1" value="${panelBlur}"><p class="field-hint">Blur behind chat bars, bubbles, scenario cards and the composer. 0 keeps the artwork crisp behind them; default 0px.</p></div>
       <div class="field"><label for="set-panel-dim">Message window darkening <span class="range-val" id="set-panel-dim-val">${panelDim}%</span></label><input id="set-panel-dim" type="range" min="0" max="100" step="1" value="${panelDim}"><p class="field-hint">Darkens every message window — the opening scene, character and user bubbles, directives — by the same amount so the image behind them is dimmed without darkening the whole background. 100% is the strongest dark glass; 0% removes the window tint.</p></div>
       <div class="field"><label for="set-act-dim">Action text brightness <span class="range-val" id="set-act-dim-val">${dim}%</span></label><input id="set-act-dim" type="range" min="30" max="100" step="1" value="${dim}"><p class="field-hint">Brightness of *actions* compared to spoken lines.</p></div>
-      <div class="field-row">
-        <div class="field"><label for="set-bg-mode">Group background layout</label><select id="set-bg-mode">${[['single', 'One character full screen'], ['split-tb', 'Split top / bottom'], ['split-lr', 'Split left / right']].map(([v, l]) => `<option value="${v}" ${(s.bgMode || 'single') === v ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
-        <div class="field"><label for="set-bg-fit">Split image fit</label><select id="set-bg-fit">${[['contain', 'Whole image'], ['cover', 'Crop to fill']].map(([v, l]) => `<option value="${v}" ${(s.bgFit || 'contain') === v ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
-      </div>
+      <div class="field"><label for="set-bg-fit">Single-character image fit</label><select id="set-bg-fit">${[['contain', 'Whole image'], ['cover', 'Crop to fill']].map(([v, l]) => `<option value="${v}" ${(s.bgFit || 'contain') === v ? 'selected' : ''}>${l}</option>`).join('')}</select><p class="field-hint">Group chats automatically arrange as many full images side by side as fit, keeping every image uncropped.</p></div>
     </section>
     ${saveBar()}
   </div>`;
@@ -356,7 +353,6 @@ function initAppearanceTab(root) {
         panelBlur: Number(q('#set-panel-blur').value),
         panelDim: Number(q('#set-panel-dim').value) / 100,
         actionDim: Number(q('#set-act-dim').value) / 100,
-        bgMode: q('#set-bg-mode').value,
         bgFit: q('#set-bg-fit').value,
       });
       applyChatVars();

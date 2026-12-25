@@ -144,7 +144,7 @@ Characters support multiple poses (`poses` table) containing an image and descri
 - **Trigger**: During reply streaming, `runPoseAgent(...)` runs asynchronously to select the matching pose.
 - **Decision Engine**: Uses **Jev**, a fast, low-cost System One decision model specializing in selecting options based on text input.
 - **Pose Stamps on Nodes**: When a pose changes, `node.poseId` is saved on the character's reply node for branch-accurate visual reverts.
-- **Background Modes**: Group chats can split the backdrop between characters (`split-tb` = top/bottom, `split-lr` = left/right) with `bgFit` controlling `cover` vs `contain`. One-character views render un-cropped. Controls live in the header quick-menu (`#bg-wrap`/`#bg-menu`).
+- **Group Background Showcase**: Group chats automatically arrange as many full-height, uncropped character images side by side as fit the viewport. Visible picks prioritize recent turn speakers, filled randomly to capacity; overflow characters appear in the right-side `#chat-bg-rail` to manually bring back (pinned, with reset). The visible set updates as different characters speak; window resize recalculates capacity. Single-character chats still use the two-layer crossfade and `bgFit`.
 
 ### 4.3 Composer, Steer Scene (OOC), & "Respond as Me"
 - **Normal Input**: Typing sends messages directly to the character (`sendUser`).

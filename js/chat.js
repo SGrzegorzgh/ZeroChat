@@ -36,6 +36,7 @@ function getSession(found) {
       aiEditId: null,
       stickToBottom: true,
       unrecovered: false,
+      bgPins: [],
     };
     sessions.set(found.chat.id, s);
   } else {
@@ -53,7 +54,35 @@ function isCurrentChatView(chatId) {
 }
 
 /* ---- background --------------------------------------------------------- */
-const bgState = { key: null, el: null, layer: 0 };
+const bgState = { key: null, el: null, layer: 0, seq: 0 };
+const bgMetricCache = new Map();
+
+function loadBgMetrics(src) {
+  if (!src) return Promise.resolve({ w: 1, h: 1, aspect: 1 });
+  if (bgMetricCache.has(src)) return bgMetricCache.get(src);
+  const p = new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      const w = img.naturalWidth || 1;
+      const h = img.naturalHeight || 1;
+      resolve({ w, h, aspect: w / h });
+    };
+    img.onerror = () => resolve({ w: 1, h: 1, aspect: 1 });
+    img.src = src;
+  });
+  bgMetricCache.set(src, p);
+  return p;
+}
+
+function shuffled(list) {
+  const arr = list.slice();
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
+}
+
 function bgImageFor(c, chat, pathNodes) {
   if (!c) return null;
   if (c.isEnvironment) return null;
@@ -73,76 +102,185 @@ function bgImageFor(c, chat, pathNodes) {
   const p = currentPose(chat);
   return poseBackdrop(p) || c.image || c.avatar || null;
 }
-function applyChatBg() {
+
+/* Characters who spoke in the current exchange: trailing char nodes after the
+   latest user message, plus any deck of speakers currently streaming in. */
+function turnSpeakerIds(s, chat, path) {
+  const ids = [];
+  for (let i = path.length - 1; i >= 0; i--) {
+    const n = path[i];
+    if (n.role === 'char') {
+      const id = n.characterId || chat.characterId;
+      if (id) ids.unshift(id);
+    } else if (n.role === 'user' || n.role === 'scenario' || n.role === 'summary' || n.role === 'root') {
+      break;
+    }
+  }
+  const st = s.streaming;
+  if (st && st.role === 'char') {
+    if (Array.isArray(st.speakers)) {
+      for (const id of st.speakers) if (id && !ids.includes(id)) ids.push(id);
+    }
+    if (st.characterId && !ids.includes(st.characterId)) ids.push(st.characterId);
+  }
+  return ids;
+}
+
+function clearChatBg(bg, rail) {
+  bgState.key = null;
+  bgState.seq++;
+  bg.innerHTML = '';
+  bg.classList.add('is-empty');
+  bg.classList.remove('split-tb', 'split-lr');
+  if (rail) { rail.classList.add('hidden'); rail.innerHTML = ''; }
+}
+
+function setSingleLayer(layer, src, fit) {
+  layer.style.backgroundImage = src ? `url("${src.replace(/"/g, '\\"')}")` : '';
+  layer.style.backgroundSize = fit;
+  layer.style.backgroundPosition = 'center';
+  layer.style.backgroundRepeat = 'no-repeat';
+}
+
+async function applyChatBg() {
   const s = currentSession();
   const bg = document.getElementById('chat-bg');
   if (!s || !bg) return;
-  let layers = bg.querySelectorAll('.bg-layer');
-  if (!layers.length) {
-    bg.innerHTML = '<div class="bg-layer a"></div><div class="bg-layer b"></div>';
-    layers = bg.querySelectorAll('.bg-layer');
-  }
-  // A chat view remounts fresh empty #chat-bg layers. The cached key can match
-  // the previous chat (e.g. same character/pose), so drop the cache whenever
-  // the DOM node changes or the image would never be painted into the new DOM.
+  const seq = ++bgState.seq;
   if (bgState.el !== bg) {
+    // A chat view remounts fresh empty background DOM; drop cached image keys.
     bgState.el = bg;
     bgState.key = null;
     bgState.layer = 0;
   }
+  const rail = document.getElementById('chat-bg-rail');
   const st = state.settings || {};
   const op = Math.min(1, Math.max(0, Number.isFinite(+st.bgOpacity) ? +st.bgOpacity : 0.35));
   const chat = s.chat;
   const env = isEnvChat(chat);
   const multi = isMultiChat(chat);
-  const mode = ['split-tb', 'split-lr'].includes(st.bgMode) ? st.bgMode : 'single';
-  const fit = st.bgFit === 'cover' ? 'cover' : 'contain';
-  let srcs = [];
-  if (!env && op > 0) {
-    const path = chatPathNodes(chat, s.typing && s.typingAt ? s.typingAt : null);
-    const picked = st.bgSingleCharId ? findCharacter(st.bgSingleCharId) : null;
-    const chars = chatCharacters(chat).filter((c) => !c.isEnvironment);
-    if (picked) srcs = [bgImageFor(picked, chat, path)];
-    else if (multi && mode !== 'single' && chars.length >= 2) {
-      srcs = chars.slice(0, 2).map((c) => bgImageFor(c, chat, path));
-    } else if (multi && chars.length) {
-      const speaker = s.streaming?.characterId ? findCharacter(s.streaming.characterId) : null;
-      const lastSpeaker = [...path].reverse().find((n) => n.role === 'char' && n.characterId);
-      const active = speaker || findCharacter(lastSpeaker?.characterId) || chars[0];
-      srcs = [bgImageFor(active, chat, path)];
-    } else srcs = [bgImageFor(s.owner, chat, path)];
-  }
-  srcs = srcs.filter(Boolean);
-  const layout = multi && mode !== 'single' && srcs.length >= 2 ? mode : '';
-  bg.classList.toggle('split-tb', layout === 'split-tb');
-  bg.classList.toggle('split-lr', layout === 'split-lr');
-  if (!srcs.length) {
-    bgState.key = null;
-    layers.forEach((l) => { l.classList.remove('active'); l.style.backgroundImage = ''; });
-    bg.classList.add('is-empty');
+  const path = chatPathNodes(chat, s.typing && s.typingAt ? s.typingAt : null);
+
+  if (env || op <= 0) {
+    clearChatBg(bg, rail);
     return;
   }
-  bg.classList.remove('is-empty');
-  const key = [layout, fit, ...srcs].join('|');
+
+  if (multi) {
+    const chars = chatCharacters(chat).filter((c) => !c.isEnvironment);
+    const items = chars.map((c) => ({ c, src: bgImageFor(c, chat, path) })).filter((it) => it.src);
+    if (!items.length) {
+      clearChatBg(bg, rail);
+      return;
+    }
+    const metrics = await Promise.all(items.map((it) => loadBgMetrics(it.src)));
+    if (seq !== bgState.seq || !isCurrentChatView(s.chatId) || document.getElementById('chat-bg') !== bg) return;
+    items.forEach((it, i) => { it.m = metrics[i]; });
+
+    // How many full-height, uncropped images fit side by side in the viewport?
+    const W = bg.clientWidth || window.innerWidth || 1200;
+    const H = bg.clientHeight || window.innerHeight || 800;
+    const budget = W / H;
+    const aspects = items.map((it) => it.m.aspect).sort((a, b) => a - b);
+    let capacity = 0;
+    let totalAspect = 0;
+    for (const a of aspects) {
+      if (totalAspect + a <= budget + 0.001) { totalAspect += a; capacity++; }
+      else break;
+    }
+    capacity = Math.max(1, Math.min(items.length, capacity));
+
+    const byId = new Map(items.map((it) => [it.c.id, it]));
+    const selected = [];
+    const selectedIds = new Set();
+    const addItem = (it) => {
+      if (!it || selectedIds.has(it.c.id) || selected.length >= capacity) return false;
+      selected.push(it);
+      selectedIds.add(it.c.id);
+      return true;
+    };
+
+    // Manual bring-backs (newest first) win; then current speakers; then random fill.
+    const pins = Array.isArray(s.bgPins) ? s.bgPins : [];
+    for (const id of pins) {
+      if (selected.length >= capacity) break;
+      addItem(byId.get(id));
+    }
+    const speakerItemsAll = turnSpeakerIds(s, chat, path)
+      .map((id) => byId.get(id))
+      .filter((it) => it && !selectedIds.has(it.c.id));
+    const room = capacity - selected.length;
+    let speakerItems = speakerItemsAll;
+    if (speakerItems.length > room) speakerItems = shuffled(speakerItems);
+    for (const it of speakerItems) {
+      if (selected.length >= capacity) break;
+      addItem(it);
+    }
+    const rest = shuffled(items.filter((it) => !selectedIds.has(it.c.id)));
+    for (const it of rest) {
+      if (selected.length >= capacity) break;
+      addItem(it);
+    }
+    const hidden = items.filter((it) => !selectedIds.has(it.c.id));
+
+    const key = ['group', W, H, op, ...selected.map((it) => `${it.c.id}:${it.src}`), '#', ...hidden.map((it) => `${it.c.id}:${it.src}`)].join('|');
+    if (bgState.key === key) return;
+    bgState.key = key;
+
+    bg.classList.remove('is-empty', 'split-tb', 'split-lr');
+    const strip = document.createElement('div');
+    strip.className = 'group-bg';
+    for (const it of selected) {
+      const slot = document.createElement('div');
+      slot.className = 'group-bg-slot';
+      slot.dataset.charId = it.c.id;
+      slot.dataset.charName = it.c.name;
+      slot.style.aspectRatio = `${it.m.w} / ${it.m.h}`;
+      slot.style.backgroundImage = `url("${it.src.replace(/"/g, '\\"')}")`;
+      strip.appendChild(slot);
+    }
+    bg.innerHTML = '';
+    bg.appendChild(strip);
+    requestAnimationFrame(() => { if (bgState.key === key) strip.classList.add('active'); });
+
+    if (rail) {
+      if (!hidden.length) {
+        rail.classList.add('hidden');
+        rail.innerHTML = '';
+      } else {
+        rail.classList.remove('hidden');
+        rail.innerHTML = `${pins.length ? `<button type="button" class="chat-bg-rail-reset" data-action="chat-bg-reset" title="Reset manual image picks" aria-label="Reset manual image picks">${icon('rotate')}</button>` : ''}${hidden.map((it) => `<button type="button" class="chat-bg-rail-btn" data-action="chat-bg-bring" data-id="${esc(it.c.id)}" title="Bring ${esc(it.c.name)} back" aria-label="Bring ${esc(it.c.name)} back">${avatarHtml(it.c, { size: 'md', src: it.src })}</button>`).join('')}`;
+      }
+    }
+    return;
+  }
+
+  if (rail) { rail.classList.add('hidden'); rail.innerHTML = ''; }
+  const fit = st.bgFit === 'cover' ? 'cover' : 'contain';
+  const picked = st.bgSingleCharId ? findCharacter(st.bgSingleCharId) : null;
+  const owner = picked || s.owner;
+  const src = bgImageFor(owner, chat, path);
+  if (!src) {
+    clearChatBg(bg, rail);
+    return;
+  }
+  let layers = bg.querySelectorAll('.bg-layer');
+  if (!layers.length || bg.querySelector('.group-bg')) {
+    bg.innerHTML = '<div class="bg-layer a"></div><div class="bg-layer b"></div>';
+    layers = bg.querySelectorAll('.bg-layer');
+    bgState.key = null;
+    bgState.layer = 0;
+  }
+  bg.classList.remove('is-empty', 'split-tb', 'split-lr');
+  const key = ['single', fit, op, src].join('|');
   if (bgState.key === key) return;
   bgState.key = key;
-  const setLayer = (l, src) => {
-    l.style.backgroundImage = src ? `url("${src.replace(/"/g, '\\"')}")` : '';
-    l.style.backgroundSize = fit;
-    l.style.backgroundPosition = 'center';
-    l.style.backgroundRepeat = 'no-repeat';
-  };
-  if (layout) {
-    layers.forEach((l, i) => { setLayer(l, srcs[i] || ''); l.classList.add('active'); });
-    return;
-  }
-  const src = srcs[0];
   const nextIdx = (bgState.layer + 1) % layers.length;
   const cur = layers[nextIdx === 0 ? 1 : 0];
   const next = layers[nextIdx];
   const activate = () => {
     if (bgState.key !== key) return;
-    setLayer(next, src);
+    setSingleLayer(next, src, fit);
     void next.offsetWidth;
     next.classList.add('active');
     if (cur) cur.classList.remove('active');
@@ -568,7 +706,8 @@ async function renderChatView(root, chatId) {
   }).map((p) => p.catch(() => [])));
 
   root.innerHTML = `<section class="view chat-view" data-view="chat">
-    <div class="chat-backdrop is-empty" id="chat-bg"><div class="bg-layer a"></div><div class="bg-layer b"></div></div>
+    <div class="chat-backdrop is-empty" id="chat-bg"></div>
+    <div class="chat-bg-rail hidden" id="chat-bg-rail" aria-label="Hidden character images"></div>
     <header class="chat-topbar" id="chat-topbar"></header>
     <div class="chat-scroll" id="chat-scroll" tabindex="-1">
       <div class="chat-feed" id="chat-feed"></div>
@@ -600,11 +739,16 @@ function handleStreamEvent(ev, s) {
   }
   if (ev.type === 'next_char') {
     if (!s.streaming) s.streaming = { role: 'char', text: '' };
+    const prevSpeaker = s.streaming.characterId;
+    const speakers = new Set(Array.isArray(s.streaming.speakers) ? s.streaming.speakers : []);
+    if (prevSpeaker) speakers.add(prevSpeaker);
+    if (ev.characterId) speakers.add(ev.characterId);
+    s.streaming.speakers = [...speakers];
     s.streaming.characterId = ev.characterId || null;
     s.streaming.charName = ev.charName || '';
     s.streaming.text = '';
     s.streaming.directing = false;
-    if (isCurrentChatView(s.chatId)) renderFeed({ keepScroll: true });
+    if (isCurrentChatView(s.chatId)) { renderFeed({ keepScroll: true }); applyChatBg(); }
     return;
   }
   if (ev.type === 'directing') {
@@ -616,7 +760,14 @@ function handleStreamEvent(ev, s) {
     if (ev.chat) mergeChat(s.chat, ev.chat);
     if (ev.node) {
       s.typingAt = ev.node.id;
-      if (s.streaming) { s.streaming.text = ''; s.streaming.directing = false; if (ev.node.characterId) s.streaming.characterId = ev.node.characterId; }
+      if (s.streaming) {
+        const speakers = new Set(Array.isArray(s.streaming.speakers) ? s.streaming.speakers : []);
+        if (ev.node.characterId) speakers.add(ev.node.characterId);
+        if (s.streaming.characterId) speakers.add(s.streaming.characterId);
+        s.streaming.speakers = [...speakers];
+        s.streaming.text = ''; s.streaming.directing = false;
+        if (ev.node.characterId) s.streaming.characterId = ev.node.characterId;
+      }
     }
     if (isCurrentChatView(s.chatId)) { renderFeed({ keepScroll: true }); renderComposer(); applyChatBg(); }
     return;
@@ -810,7 +961,7 @@ async function generateReplyAt(parentId, opts = {}) {
   s.streaming = {
     role: opts.asUser ? 'user' : 'char',
     text: '',
-    characterId: opts.characterId || (multi ? null : s.chat.characterId),
+    characterId: opts.characterId || s.chat.characterId,
     charName: '',
     directing: false,
   };
@@ -1225,6 +1376,26 @@ on('click', 'chat-variant', (el) => switchVariant(el.dataset.id, Number(el.datas
 on('click', 'open-agent', async () => {
   const mod = await import('./agent.js');
   mod.openAgent();
+});
+on('click', 'chat-bg-bring', (el) => {
+  const s = currentSession();
+  if (!s) return;
+  const id = el.dataset.id;
+  if (!id) return;
+  s.bgPins = [id, ...(Array.isArray(s.bgPins) ? s.bgPins : []).filter((x) => x !== id)].slice(0, 12);
+  applyChatBg();
+});
+on('click', 'chat-bg-reset', () => {
+  const s = currentSession();
+  if (!s) return;
+  s.bgPins = [];
+  applyChatBg();
+});
+let bgResizeTimer = null;
+window.addEventListener('resize', () => {
+  if (!currentViewChatId) return;
+  clearTimeout(bgResizeTimer);
+  bgResizeTimer = setTimeout(() => { if (currentViewChatId) applyChatBg(); }, 120);
 });
 
 /* keyboard shortcuts inside inline editors */
