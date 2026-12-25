@@ -62,6 +62,7 @@ Instructions, architecture guide, and operational conventions for AI agents and 
     ├── launcher.js    # Unified new-story flows: Character, Solo environment, Group scene
     ├── chat.js        # Chat surface, branch tree UI, streaming, composer, directives
     ├── editors.js     # Character (+ poses), Scenario, Persona, Preset editor sheets
+    ├── crop.js        # Interactive two-pass image cropper used by upload flows
     ├── settings.js    # Settings pages: AI, presets, appearance, features, backup/data
     ├── modelpick.js   # Provider model list fetch and suggestions
     ├── import.js      # JSON backup/card import dialog
@@ -104,7 +105,7 @@ Instructions, architecture guide, and operational conventions for AI agents and 
   - Missing-variable step for scenarios and AI-generated opening flows.
 - **`js/editors.js`**:
   - Right-side sheets for Character (profile/signature scene/variables/poses), Scenario (write/variables/preview), Persona and Preset.
-  - Automatic center-cropped square thumbs + scaled full images via canvas (`core.processImageFile`).
+  - Interactive canvas cropper (`crop.js`): square icon crop then free-shape full-image crop (with skip), preserving transparency where possible; `core.processImageFile` remains for non-cropped uploads/attachments.
 - **`js/settings.js`**:
   - Settings tabs for AI Connection, AI Presets, Appearance & Visuals (dark/light theme + poses/background), Features & Chats, Backup & Data.
 - **`js/agent.js`**:

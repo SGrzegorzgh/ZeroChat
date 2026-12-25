@@ -1,5 +1,5 @@
 import {
-  openModal, toast, icon, esc, confirmDialog, autoGrow, processImageFile,
+  openModal, toast, icon, esc, confirmDialog, autoGrow,
 } from './core.js';
 import {
   state, findCharacter, regularCharacters, loadPoses, getPoses, saveCharacter, removeCharacter,
@@ -11,6 +11,7 @@ import { renderPreview } from './markdown.js';
 import { PROVIDERS, REASONING } from './core.js';
 import { fetchModels, renderModelSuggestions } from './modelpick.js';
 import { handleExport, slug } from './views.js';
+import { cropImageFile } from './crop.js';
 
 function closeBtn() { return `<button class="btn btn-ghost" data-x-cancel type="button">Cancel</button>`; }
 function errorMsg(e) { toast(e.message || 'Something went wrong', 'error'); }
@@ -43,7 +44,7 @@ export function openCharacterEditor(charId = null) {
         <div class="avatar-editor-preview" id="ce-avatar-preview"></div>
         <div class="avatar-editor-info">
           <div class="field-label">Portrait</div>
-          <p class="field-hint">Square thumbnails are cropped automatically from the center. Upload a portrait or use an emoji.</p>
+          <p class="field-hint">Upload a portrait or use an emoji. You'll crop a square icon, then choose the full chat artwork (or skip it).</p>
           <div class="inline-actions">
             <button type="button" class="btn btn-soft btn-sm" id="ce-upload">${icon('upload')} Upload image</button>
             <button type="button" class="btn btn-ghost btn-sm" id="ce-remove" hidden>${icon('trash')} Remove</button>
@@ -194,8 +195,8 @@ export function openCharacterEditor(charId = null) {
         e.target.value = '';
         if (!file) return;
         try {
-          toast('Processing image…', 'info', 1400);
-          const r = await processImageFile(file, { maxDim: 1280, square: 320 });
+          const r = await cropImageFile(file, { maxDim: 1280, squareSize: 320, fullPass: true });
+          if (!r) return;
           draft.avatar = r.square;
           draft.image = r.full;
           refreshAvatar();
@@ -318,9 +319,9 @@ export function openCharacterEditor(charId = null) {
         const pid = poseImageId; poseImageId = null;
         if (!file || !pid) return;
         try {
-          toast('Processing pose image…', 'info', 1400);
-          const r = await processImageFile(file, { maxDim: 1280, square: 320 });
-          await api('/poses/' + pid, { method: 'PUT', body: { image: r.full, thumb: r.square } });
+          const r = await cropImageFile(file, { maxDim: 1280, squareSize: 320, fullPass: true });
+          if (!r) return;
+          await api('/poses/' + pid, { method: 'PUT', body: { image: r.full || r.square, thumb: r.square } });
           poses = await loadPoses(existing.id, true);
           renderPoses(); emit('state-changed');
           toast('Pose image updated', 'success');
@@ -710,8 +711,8 @@ export function openPersonaEditor(personaId = null) {
         const file = e.target.files?.[0]; e.target.value = '';
         if (!file) return;
         try {
-          toast('Processing image…', 'info', 1400);
-          const r = await processImageFile(file, { maxDim: 1024, square: 320 });
+          const r = await cropImageFile(file, { maxDim: 1024, squareSize: 320, fullPass: true });
+          if (!r) return;
           draft.avatar = r.square; draft.image = r.full; refresh();
         } catch (err) { errorMsg(err); }
       });

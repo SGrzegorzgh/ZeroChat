@@ -291,19 +291,31 @@ function expandPromptMacros(s, char, persona, chatOrScenario = null, isSignature
   const varMap = new Map(personaMap);
   for (const [k, v] of charMap) varMap.set(k, v);
 
-  return String(s).replace(/\{\{\s*([\w.-]+)\s*\}\}/gi, (match, key) => {
-    const lower = key.toLowerCase();
-    if (lower === 'char' || lower === 'character' || lower === 'bot' || lower === 'char_name' || lower === 'character_name') {
-      return charName;
-    }
-    if (lower === 'user' || lower === 'user_name' || lower === 'persona') {
-      return userName;
-    }
-    if (!signatureContent && varMap.has(lower)) {
-      return varMap.get(lower);
-    }
-    return match;
-  });
+  /* Resolve in passes so variable values that themselves contain tags
+     (e.g. a custom tag whose value mentions {{char}} or {{user}}) are filled
+     in too. The visited-set and pass cap stop self-referential values. */
+  let text = String(s);
+  const seen = new Set();
+  for (let pass = 0; pass < 12; pass++) {
+    if (seen.has(text)) break;
+    seen.add(text);
+    let changed = false;
+    text = text.replace(/\{\{\s*([\w.-]+)\s*\}\}/gi, (match, key) => {
+      const lower = key.toLowerCase();
+      let value = match;
+      if (lower === 'char' || lower === 'character' || lower === 'bot' || lower === 'char_name' || lower === 'character_name') {
+        value = charName;
+      } else if (lower === 'user' || lower === 'user_name' || lower === 'persona') {
+        value = userName;
+      } else if (!signatureContent && varMap.has(lower)) {
+        value = varMap.get(lower);
+      }
+      if (value !== match) changed = true;
+      return value;
+    });
+    if (!changed) break;
+  }
+  return text;
 }
 
 /* Builds the character-sheet block embedded into an OOC directive when the
@@ -723,7 +735,7 @@ async function manageChatContextWindow(chat, tipNodeId, settings) {
         const c = db.getCharacter(n.characterId);
         if (c) sender = c.name;
       }
-      return `${sender}: ${n.content}`;
+      return `${sender}: ${expandPromptMacros(n.content || '', char, persona, chat)}`;
     }).join('\n\n');
 
     const sysPrompt = [
@@ -800,7 +812,7 @@ async function generateChatTitle(chatId) {
 
   const snippet = msgs.map((n) => {
     const sender = n.role === 'user' ? userName : (n.characterId ? (db.getCharacter(n.characterId)?.name || charName) : charName);
-    return `${sender}: ${n.content.slice(0, 160)}`;
+    return `${sender}: ${expandPromptMacros(n.content || '', char, persona, chat).slice(0, 160)}`;
   }).join('\n');
 
   const sysPrompt = 'You are a creative title generator for roleplay chats. Generate a short, evocative 2-5 word title for the given conversation. The title MUST be under 40 characters. Return ONLY the title text, with no quotes, punctuation, or explanations.';
@@ -3566,7 +3578,7 @@ function buildAgentSystem(settings, activeChatId) {
                 speaker = sp ? sp.name : (acChar ? acChar.name : 'Character');
               }
             }
-            return `${acPath.length > shown.length ? `(message ${acPath.length - shown.length + idx + 1}) ` : ''}${speaker}: ${agentTrim(String(n.content || '').replace(/\s+/g, ' ').trim(), 240)}`;
+            return `${acPath.length > shown.length ? `(message ${acPath.length - shown.length + idx + 1}) ` : ''}${speaker}: ${agentTrim(expandPromptMacros(n.content || '', acChar, persona, ac).replace(/\s+/g, ' ').trim(), 240)}`;
           });
           const head = acPath.length > shown.length
             ? `  Latest ${shown.length} of ${acPath.length} active-branch messages (older messages not shown):`

@@ -89,13 +89,24 @@ export function expandTags(text, characterId, scenarioOrId = null, customVars = 
   const isSignature = !!opts.signature;
   const vars = resolveVars(characterId, scenarioOrId, customVars, isSignature, opts);
   const map = new Map(Object.entries(vars).map(([k, v]) => [k.trim().toLowerCase(), String(v ?? '')]));
-  return str.replace(/\{\{\s*([\w.-]+)\s*\}\}/gi, (match, key) => {
-    const k = key.toLowerCase();
-    if (k === 'char' || k === 'character' || k === 'bot' || k === 'char_name' || k === 'character_name') return charName;
-    if (k === 'user' || k === 'user_name' || k === 'persona') return userName;
-    if (!isSignature && map.has(k)) return map.get(k);
-    return match;
-  });
+  let out = str;
+  const seen = new Set();
+  for (let pass = 0; pass < 12; pass++) {
+    if (seen.has(out)) break;
+    seen.add(out);
+    let changed = false;
+    out = out.replace(/\{\{\s*([\w.-]+)\s*\}\}/gi, (match, key) => {
+      const k = key.toLowerCase();
+      let value = match;
+      if (k === 'char' || k === 'character' || k === 'bot' || k === 'char_name' || k === 'character_name') value = charName;
+      else if (k === 'user' || k === 'user_name' || k === 'persona') value = userName;
+      else if (!isSignature && map.has(k)) value = map.get(k);
+      if (value !== match) changed = true;
+      return value;
+    });
+    if (!changed) break;
+  }
+  return out;
 }
 
 /* Preview used in editors: substituted tags are highlighted, undefined ones

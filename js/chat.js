@@ -53,7 +53,7 @@ function isCurrentChatView(chatId) {
 }
 
 /* ---- background --------------------------------------------------------- */
-const bgState = { key: null, layer: 0 };
+const bgState = { key: null, el: null, layer: 0 };
 function bgImageFor(c, chat, pathNodes) {
   if (!c) return null;
   if (c.isEnvironment) return null;
@@ -81,6 +81,14 @@ function applyChatBg() {
   if (!layers.length) {
     bg.innerHTML = '<div class="bg-layer a"></div><div class="bg-layer b"></div>';
     layers = bg.querySelectorAll('.bg-layer');
+  }
+  // A chat view remounts fresh empty #chat-bg layers. The cached key can match
+  // the previous chat (e.g. same character/pose), so drop the cache whenever
+  // the DOM node changes or the image would never be painted into the new DOM.
+  if (bgState.el !== bg) {
+    bgState.el = bg;
+    bgState.key = null;
+    bgState.layer = 0;
   }
   const st = state.settings || {};
   const op = Math.min(1, Math.max(0, Number.isFinite(+st.bgOpacity) ? +st.bgOpacity : 0.35));
@@ -261,7 +269,7 @@ function nodeHtml(n, chat, p) {
 
   if (n.role === 'user') {
     const p2 = activePersona();
-    const body = editing ? editBoxHtml(n) : `<div class="bubble user-bubble">${md(n.content)}</div>`;
+    const body = editing ? editBoxHtml(n) : `<div class="bubble user-bubble">${md(expandTags(n.content, chat.characterId, chat.scenarioId || chat))}</div>`;
     return `<article class="node user-node${n.pending ? ' is-pending' : ''}" data-id="${esc(n.id)}">
       <div class="node-body user-body">
         <div class="node-main">
@@ -303,10 +311,12 @@ function typingRowHtml(s) {
   const st = s.streaming || {};
   if (st.role === 'user') {
     const persona = activePersona();
-    const live = s.streaming && s.streaming.text;
+    const live = s.streaming && s.streaming.text
+      ? expandTags(s.streaming.text, chat.characterId, chat.scenarioId || chat)
+      : '';
     return `<article class="node user-node is-streaming">
       <div class="node-body user-body">
-        <div class="node-main"><div class="bubble user-bubble streaming-bubble">${live ? md(st.text) : `<span class="typing-dots"><i></i><i></i><i></i></span>`}</div></div>
+        <div class="node-main"><div class="bubble user-bubble streaming-bubble">${live ? md(live) : `<span class="typing-dots"><i></i><i></i><i></i></span>`}</div></div>
         <div class="node-avatar">${personaAvatar(persona, { size: 'sm' })}</div>
       </div>
     </article>`;
@@ -317,15 +327,17 @@ function typingRowHtml(s) {
     </article>`;
   }
   const speaker = st.characterId ? findCharacter(st.characterId) : (env ? { isEnvironment: true, name: 'Environment' } : s.owner);
-  const live = s.streaming && s.streaming.text;
   const isEnvSpeaker = speaker?.isEnvironment;
+  const live = s.streaming && s.streaming.text
+    ? expandTags(s.streaming.text, isEnvSpeaker ? chat.characterId : (speaker?.id || chat.characterId), chat.scenarioId || chat, null, { charName: speaker?.name })
+    : '';
   const badge = isMultiChat(chat) && speaker && !isEnvSpeaker ? `<div class="speaker-badge">${esc(speaker.name)}</div>` : '';
   return `<article class="node char-node is-streaming${isEnvSpeaker ? ' is-env' : ''}">
     <div class="node-body">
       <div class="node-avatar">${avatarHtml(speaker, { size: 'sm' })}</div>
       <div class="node-main">
         ${isEnvSpeaker ? `<span class="speaker-label env-label">${icon('env')} Environment</span>` : ''}
-        <div class="bubble char-bubble streaming-bubble">${badge}${live ? `<div class="rich-text">${md(st.text)}</div>` : `<span class="typing-dots"><i></i><i></i><i></i></span>`}</div>
+        <div class="bubble char-bubble streaming-bubble">${badge}${live ? `<div class="rich-text">${md(live)}</div>` : `<span class="typing-dots"><i></i><i></i><i></i></span>`}</div>
       </div>
     </div>
   </article>`;
@@ -1161,7 +1173,14 @@ on('click', 'chat-copy', async (el) => {
   if (!s) return;
   const n = s.chat.tree.nodes[el.dataset.id];
   if (!n) return;
-  const ok = await copyText(n.content);
+  let text = n.content;
+  if (n.role === 'char') {
+    const sp = speakerInfo(n, s.chat);
+    text = expandTags(n.content, sp.isEnvironment ? s.chat.characterId : sp.id, s.chat.scenarioId || s.chat, null, { charName: sp.name });
+  } else {
+    text = expandTags(n.content, s.chat.characterId, s.chat.scenarioId || s.chat);
+  }
+  const ok = await copyText(text);
   toast(ok ? 'Copied to clipboard' : 'Could not copy', ok ? 'success' : 'error', 1800);
 });
 on('click', 'chat-edit', (el) => {
