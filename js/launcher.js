@@ -46,7 +46,12 @@ export function openLauncher(opts = {}) {
     groupQuery: '',
     groupChoice: 'open',          // open | ai
     groupOpening: null,
+    groupIdea: '',
+    groupFeedback: '',
+    groupInsp: new Set(),
+    groupPickerOpen: false,
     groupLoading: false,
+    groupLoadingMode: '',
     loading: false,
     varsScenarioId: null,
     varsCharId: null,
@@ -321,9 +326,48 @@ export function openLauncher(opts = {}) {
         const count = st.groupSelected.size;
         const maxRounds = Math.max(1, Number(state.settings.multiCharMaxRounds) || 2);
         const selected = [...st.groupSelected].map((id) => state.characters.find((c) => c.id === id)).filter(Boolean);
+        const scenarios = state.scenarios || [];
+        const attachedScens = [...st.groupInsp].map((id) => scenarios.find((s) => s.id === id)).filter(Boolean);
+        const inspChips = attachedScens.length
+          ? attachedScens.map((s) => `<span class="group-insp-chip">${icon('clapper')}<span title="${esc(s.title)}">${esc(trunc(s.title, 32))}</span><button type="button" class="chip-x" data-ln="remove-group-scenario" data-id="${esc(s.id)}" aria-label="Remove ${esc(s.title)}">${icon('x')}</button></span>`).join('')
+          : `<span class="field-hint" style="margin:0">None attached — optional.</span>`;
+        const inspPicker = st.groupPickerOpen ? `<div class="group-insp-list">${scenarios.length ? scenarios.map((s) => {
+          const on = st.groupInsp.has(s.id);
+          return `<button type="button" class="group-insp-item${on ? ' selected' : ''}" data-ln="toggle-group-scenario" data-id="${esc(s.id)}">
+            <span class="pick-check">${on ? icon('check') : ''}</span>
+            <span class="group-insp-main"><span class="group-insp-title">${esc(s.title)}</span><span class="group-insp-desc">${esc(s.description || plainExcerpt(s.content, 90))}</span></span>
+          </button>`;
+        }).join('') : `<div class="opening-empty">No saved scenarios yet.</div>`}</div>` : '';
+        const aiLoadingLabel = st.groupLoadingMode === 'revise' ? 'Revising…' : 'Writing…';
         const aiPreview = st.groupOpening
           ? `<div class="opening-excerpt">${esc(plainExcerpt(st.groupOpening.scenario, 240))}</div>${(st.groupOpening.messages || []).length ? `<div class="opening-mini-note">${icon('chats')} ${(st.groupOpening.messages || []).length} opening beat${(st.groupOpening.messages || []).length === 1 ? '' : 's'}</div>` : ''}`
           : '';
+        const draftPanel = st.groupOpening ? `<div class="group-draft">
+            <div class="group-draft-head">${icon('sparkles')} <span>Current draft</span></div>
+            <div class="group-draft-scene">${esc(st.groupOpening.scenario || '')}</div>
+            ${(st.groupOpening.messages || []).map((m) => `<div class="group-draft-msg"><strong>${esc(m.characterName || 'Character')}:</strong> ${esc(trunc(m.content || '', 220))}</div>`).join('')}
+          </div>
+          <div class="field">
+            <label for="ln-group-feedback">Revise this draft <span class="optional">Changes you want</span></label>
+            <textarea id="ln-group-feedback" rows="2" data-ln-group-feedback placeholder="e.g. Make it tenser, move it to a rainy rooftop, have them argue first…">${esc(st.groupFeedback)}</textarea>
+          </div>`
+          : '';
+        const aiPanel = `<div class="group-ai-panel">
+            <div class="field">
+              <label for="ln-group-idea">Scene idea <span class="optional">Optional — the AI invents one if left blank</span></label>
+              <textarea id="ln-group-idea" rows="2" data-ln-group-idea placeholder="e.g. They all get stuck in a cabin during a storm and old tensions surface…">${esc(st.groupIdea)}</textarea>
+            </div>
+            <div class="field">
+              <label>Inspiration scenarios <span class="optional">Attach existing scenarios for tone or setup ideas</span></label>
+              <div class="group-insp-chips">
+                ${inspChips}
+                <button type="button" class="btn btn-ghost btn-xs" data-ln="toggle-group-scenarios">${icon(st.groupPickerOpen ? 'check' : 'paperclip')} ${st.groupPickerOpen ? 'Done' : 'Attach scenarios'}</button>
+              </div>
+              ${inspPicker}
+            </div>
+            ${draftPanel}
+            ${st.groupOpening ? `<div class="group-ai-actions"><button type="button" class="btn btn-soft btn-sm" data-ln="revise-group-opening" ${st.groupLoading || count < 2 ? 'disabled' : ''}>${st.groupLoadingMode === 'revise' ? `<span class="spinner"></span> ${aiLoadingLabel}` : `${icon('sparkles')} Revise draft`}</button></div>` : ''}
+          </div>`;
         return `<div class="group-layout">
           <div class="group-pick">
             <div class="opening-section-title">Choose 2 or more characters <span class="muted-count">${count} selected</span></div>
@@ -349,9 +393,10 @@ export function openLauncher(opts = {}) {
               <button type="button" class="opening-card-hit" data-ln="group-choice" data-choice="ai" aria-label="Use AI generated group opening"></button>
               <span class="opening-radio">${st.groupChoice === 'ai' ? icon('check') : ''}</span>
               <span class="opening-icon">${icon('sparkles')}</span>
-              <span class="opening-main"><span class="opening-title">AI-generated group opening</span><span class="opening-desc">The agent writes a shared opening bringing all ${selected.length || 'selected'} characters together, with opening beats.</span>${aiPreview}</span>
-              <span class="opening-ai-actions"><button type="button" class="btn btn-soft btn-sm" data-ln="gen-group-opening" ${st.groupLoading || count < 2 ? 'disabled' : ''}>${st.groupLoading ? `<span class="spinner"></span> Writing…` : icon(st.groupOpening ? 'rotate' : 'sparkles') + ' ' + (st.groupOpening ? 'Regenerate' : 'Draft opening')}</button></span>
+              <span class="opening-main"><span class="opening-title">AI-generated group opening</span><span class="opening-desc">The agent writes a shared opening bringing all ${selected.length || 'selected'} characters together, with opening beats. Add an idea, attach inspiration scenarios, then revise the draft until it feels right.</span>${aiPreview}</span>
+              <span class="opening-ai-actions"><button type="button" class="btn btn-soft btn-sm" data-ln="gen-group-opening" ${st.groupLoading || count < 2 ? 'disabled' : ''}>${st.groupLoading ? `<span class="spinner"></span> ${aiLoadingLabel}` : icon(st.groupOpening ? 'rotate' : 'sparkles') + ' ' + (st.groupOpening ? 'Regenerate' : 'Draft opening')}</button></span>
             </div>
+            ${aiPanel}
             <p class="field-hint">Max ${maxRounds} character beat${maxRounds === 1 ? '' : 's'} per turn. In shared scenes each beat is saved as its own branchable message.</p>
           </div>
         </div>
@@ -512,7 +557,7 @@ export function openLauncher(opts = {}) {
         const ids = [...st.groupSelected];
         if (ids.length < 2) { toast('Select at least two characters', 'warn'); return; }
         if (st.groupChoice === 'ai' && !st.groupOpening) {
-          await generateGroupOpening();
+          await generateGroupOpening('draft');
           if (!st.groupOpening) return;
         }
         const first = state.characters.find((c) => c.id === ids[0]);
@@ -527,19 +572,50 @@ export function openLauncher(opts = {}) {
         } catch (e) { st.loading = false; render(); toast(e.message, 'error'); }
       };
 
-      const generateGroupOpening = async () => {
+      const syncGroupFields = () => {
+        const ideaEl = el.querySelector('[data-ln-group-idea]');
+        if (ideaEl) st.groupIdea = ideaEl.value;
+        const fbEl = el.querySelector('[data-ln-group-feedback]');
+        if (fbEl) st.groupFeedback = fbEl.value;
+      };
+
+      const generateGroupOpening = async (mode = 'draft') => {
         const ids = [...st.groupSelected];
         if (ids.length < 2 || st.groupLoading) return;
-        st.groupLoading = true; st.groupChoice = 'ai'; render();
+        syncGroupFields();
+        if (mode === 'revise') {
+          if (!st.groupOpening) return;
+          if (!st.groupFeedback.trim()) {
+            toast('Describe what to change in the draft', 'warn');
+            el.querySelector('[data-ln-group-feedback]')?.focus();
+            return;
+          }
+        }
+        st.groupLoading = true;
+        st.groupLoadingMode = mode;
+        st.groupChoice = 'ai';
+        render();
         try {
-          const r = await api('/agent/generate-group-scenario', { method: 'POST', body: { characterIds: ids } });
+          const payload = {
+            characterIds: ids,
+            idea: st.groupIdea.trim(),
+            inspirationScenarioIds: [...st.groupInsp],
+          };
+          if (mode === 'revise') {
+            payload.feedback = st.groupFeedback.trim();
+            payload.currentDraft = st.groupOpening;
+          }
+          const r = await api('/agent/generate-group-scenario', { method: 'POST', body: payload });
           st.groupOpening = {
             scenario: typeof r.scenario === 'string' ? r.scenario : '',
             messages: Array.isArray(r.messages) ? r.messages : [],
           };
-          toast('Group opening drafted', 'success');
+          if (mode === 'revise') st.groupFeedback = '';
+          toast(mode === 'revise' ? 'Group draft revised' : 'Group opening drafted', 'success');
         } catch (e) { toast(e.message || 'Could not draft the opening', 'error'); }
-        st.groupLoading = false; render();
+        st.groupLoading = false;
+        st.groupLoadingMode = '';
+        render();
       };
 
       const saveVarsAndStart = async () => {
@@ -640,11 +716,29 @@ export function openLauncher(opts = {}) {
           const id = actionEl.dataset.id;
           if (st.groupSelected.has(id)) st.groupSelected.delete(id); else st.groupSelected.add(id);
           st.groupOpening = null;
+          st.groupFeedback = '';
           render();
         } else if (act === 'group-choice') {
           st.groupChoice = actionEl.dataset.choice; render();
         } else if (act === 'gen-group-opening') {
-          e.stopPropagation(); generateGroupOpening();
+          e.stopPropagation(); generateGroupOpening('draft');
+        } else if (act === 'revise-group-opening') {
+          generateGroupOpening('revise');
+        } else if (act === 'toggle-group-scenarios') {
+          syncGroupFields();
+          st.groupPickerOpen = !st.groupPickerOpen;
+          render();
+        } else if (act === 'toggle-group-scenario') {
+          syncGroupFields();
+          const id = actionEl.dataset.id;
+          if (st.groupInsp.has(id)) st.groupInsp.delete(id);
+          else if (st.groupInsp.size >= 6) toast('Attach up to 6 inspiration scenarios', 'warn');
+          else st.groupInsp.add(id);
+          render();
+        } else if (act === 'remove-group-scenario') {
+          syncGroupFields();
+          st.groupInsp.delete(actionEl.dataset.id);
+          render();
         } else if (act === 'start-group') {
           startGroup();
         } else if (act === 'go-new-char') {
@@ -669,6 +763,10 @@ export function openLauncher(opts = {}) {
           render();
           const next = el.querySelector('[data-ln-group-search]');
           if (next) { next.focus(); try { next.setSelectionRange(pos, pos); } catch {} }
+        } else if (t.matches('[data-ln-group-idea]')) {
+          st.groupIdea = t.value;
+        } else if (t.matches('[data-ln-group-feedback]')) {
+          st.groupFeedback = t.value;
         } else if (t.matches('[data-ln-solo]')) {
           st.soloText = t.value;
           refreshSoloPersonaVars(false);

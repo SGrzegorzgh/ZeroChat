@@ -4060,6 +4060,30 @@ function parseOpeningGeneration(text, characters) {
   return { scenario, messages };
 }
 
+/* Attached existing scenarios are passed to the draft generator as tone/setup
+   inspiration only, so the model borrows mood and structure without copying a
+   premade scenario over the user's selected characters. */
+function scenarioInspirationBlock(ids, chars, persona) {
+  if (!Array.isArray(ids) || !ids.length) return '';
+  const picked = [];
+  for (const raw of ids) {
+    if (typeof raw !== 'string' || !raw) continue;
+    const sc = db.getScenario(raw);
+    if (!sc || picked.some((p) => p.id === sc.id)) continue;
+    picked.push(sc);
+    if (picked.length >= 6) break;
+  }
+  if (!picked.length) return '';
+  const clean = (text) => expandPromptMacros(text || '', chars[0], persona)
+    .replace(/\{\{[^}]+\}\}/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return [
+    'INSPIRATION SCENARIOS attached by the user for this draft (use them for tone, setting ideas, pacing and structure only — do not copy them word-for-word or force a premade scenario onto these characters):',
+    ...picked.map((sc) => `- "${sc.title}"${sc.description ? ` — ${clean(sc.description)}` : ''}${sc.content ? `\n  Scene sketch: ${agentTrim(clean(sc.content), 1200)}` : ''}`),
+  ].join('\n');
+}
+
   if (req.method === 'POST' && p === '/api/agent/generate-group-scenario') {
     const charIds = Array.isArray(body.characterIds) ? body.characterIds : [];
     if (charIds.length < 2) return send(res, 400, { error: 'At least 2 characters are required for a group scenario' });
@@ -4074,6 +4098,11 @@ function parseOpeningGeneration(text, characters) {
 
     const userName = persona ? persona.name : 'the user';
     const charNames = chars.map((c) => c.name).join(' and ');
+    const idea = typeof body.idea === 'string' ? body.idea.trim() : '';
+    const feedback = typeof body.feedback === 'string' ? body.feedback.trim() : '';
+    const currentDraft = body.currentDraft && typeof body.currentDraft === 'object' ? body.currentDraft : null;
+    const inspirationIds = Array.isArray(body.inspirationScenarioIds) ? body.inspirationScenarioIds : (Array.isArray(body.scenarioIds) ? body.scenarioIds : []);
+    const inspTitles = inspirationIds.map((id) => (typeof id === 'string' ? db.getScenario(id)?.title : null)).filter(Boolean).slice(0, 6);
 
     const sysPrompt = [
       'You are a creative writer and scenario designer for an AI roleplay application.',
@@ -4082,6 +4111,7 @@ function parseOpeningGeneration(text, characters) {
       `- Feature ALL participating characters together in the scene with "${userName}": ${chars.map((c) => `"${c.name}"`).join(', ')}.`,
       `- Set the physical space, sensory atmosphere, and what brings everyone together.`,
       `- Provide individual opening responses for the characters present to naturally start the conversation.`,
+      `- If the user supplied a scene idea, a revision request for a current draft, or attached inspiration scenarios, follow them while still featuring every listed character.`,
       `- Write actions/beats in *asterisks* and spoken dialogue in "double quotes".`,
       `- NARRATION PERSON: descriptions address "${userName}" as "you" and each character as "she"/"he"/name (e.g. *She turns to face you*), never *I ...* outside quotes; in dialogue characters speak as "I" and may call "${userName}" by name.`,
       `- Do NOT generate lines or actions for "${userName}".`,
@@ -4106,19 +4136,53 @@ function parseOpeningGeneration(text, characters) {
     if (activePreset && activePreset.systemPrompt) {
       userPromptParts.push(`\nActive Roleplay Preset / Style (${activePreset.name}):\n${ex(activePreset.systemPrompt.trim())}`);
     }
+    const inspiration = scenarioInspirationBlock(inspirationIds, chars, persona);
+    if (inspiration) userPromptParts.push(inspiration);
+    if (currentDraft && feedback) {
+      userPromptParts.push(`CURRENT GROUP OPENING DRAFT TO REFINE:`);
+      userPromptParts.push(`Scene Setting (scenario):\n${currentDraft.scenario || ''}`);
+      if (Array.isArray(currentDraft.messages) && currentDraft.messages.length) {
+        userPromptParts.push(`Opening Messages:\n` + currentDraft.messages.map((m) => `${m.characterName || 'Character'}: ${m.content}`).join('\n'));
+      }
+      userPromptParts.push(`USER INSTRUCTIONS / CHANGES REQUESTED:\n"${feedback}"\nRewrite and refine the scenario and character opening messages to incorporate these changes while keeping every listed character.`);
+    } else if (idea) {
+      userPromptParts.push(`USER'S SCENE IDEA / PREMISE:\n"${idea}"\nDraft an evocative opening scene based on this premise.`);
+    } else {
+      userPromptParts.push(`INVENT A NEW PREMISE:\nCreate an evocative, engaging, and original opening scene that fits all characters and the atmosphere.`);
+    }
 
     const messages = [{ role: 'user', content: userPromptParts.join('\n\n') }];
 
     try {
       if (!cfg.apiKey && cfg.provider !== 'ollama') {
-        const simScenario = `*The room is quiet as ${charNames} gather near the table, their gazes turning toward ${userName}. A tension lingers in the air, waiting for the first word to break the silence.*`;
-        const simMsgs = [
-          { characterId: chars[0].id, characterName: chars[0].name, content: `*${chars[0].name} leans forward, amber eyes focused and measured.* "We are all here now. Let us begin."` },
-          { characterId: chars[1].id, characterName: chars[1].name, content: `*${chars[1].name} crosses her arms with a faint smirk, observing ${userName}.* "I'm curious to see how this plays out."` },
-        ];
-        if (chars.length > 2) {
-          for (let i = 2; i < chars.length; i++) {
-            simMsgs.push({ characterId: chars[i].id, characterName: chars[i].name, content: `*${chars[i].name} stands near the edge of the light, watchful.* "Let's hear what brought us here."` });
+        let simScenario;
+        let simMsgs;
+        if (currentDraft && feedback) {
+          simScenario = (currentDraft.scenario || '') + `\n\n*(Adjusted for: ${feedback})*`;
+          simMsgs = chars.map((c) => ({
+            characterId: c.id,
+            characterName: c.name,
+            content: `*${c.name} shifts their stance, tone reflecting the new direction.* "Understood. Let's see how this unfolds."`,
+          }));
+        } else if (idea) {
+          const inspNote = inspTitles.length ? ` Inspired by: ${inspTitles.join(', ')}.` : '';
+          simScenario = `*The scene opens around your premise: "${idea}".${inspNote} ${charNames} take their places around ${userName} as the atmosphere settles.*`;
+          simMsgs = chars.map((c) => ({
+            characterId: c.id,
+            characterName: c.name,
+            content: `*${c.name} turns toward ${userName}.* "Everything is in place. Are you ready?"`,
+          }));
+        } else {
+          const inspNote = inspTitles.length ? ` Drawing mood from: ${inspTitles.join(', ')}.` : '';
+          simScenario = `*The room is quiet as ${charNames} gather near the table, their gazes turning toward ${userName}. A tension lingers in the air, waiting for the first word to break the silence.${inspNote}*`;
+          simMsgs = [
+            { characterId: chars[0].id, characterName: chars[0].name, content: `*${chars[0].name} leans forward, amber eyes focused and measured.* "We are all here now. Let us begin."` },
+            { characterId: chars[1].id, characterName: chars[1].name, content: `*${chars[1].name} crosses her arms with a faint smirk, observing ${userName}.* "I'm curious to see how this plays out."` },
+          ];
+          if (chars.length > 2) {
+            for (let i = 2; i < chars.length; i++) {
+              simMsgs.push({ characterId: chars[i].id, characterName: chars[i].name, content: `*${chars[i].name} stands near the edge of the light, watchful.* "Let's hear what brought us here."` });
+            }
           }
         }
         return send(res, 200, { scenario: simScenario, messages: simMsgs });
@@ -4229,6 +4293,7 @@ function parseOpeningGeneration(text, characters) {
     const idea = typeof body.idea === 'string' ? body.idea.trim() : '';
     const feedback = typeof body.feedback === 'string' ? body.feedback.trim() : '';
     const currentDraft = body.currentDraft && typeof body.currentDraft === 'object' ? body.currentDraft : null;
+    const inspirationIds = Array.isArray(body.inspirationScenarioIds) ? body.inspirationScenarioIds : (Array.isArray(body.scenarioIds) ? body.scenarioIds : []);
 
     const sysPrompt = [
       'You are a creative writer and scenario designer for an AI roleplay application.',
@@ -4256,6 +4321,8 @@ function parseOpeningGeneration(text, characters) {
     if (activePreset && activePreset.systemPrompt) {
       userPromptParts.push(`Active Preset Style (${activePreset.name}):\n${ex(activePreset.systemPrompt.trim())}`);
     }
+    const inspiration = scenarioInspirationBlock(inspirationIds, chars, persona);
+    if (inspiration) userPromptParts.push(inspiration);
 
     if (currentDraft && feedback) {
       userPromptParts.push(`CURRENT OPENING DRAFT TO REFINE:`);
