@@ -187,8 +187,8 @@ function nodeActions(n, chat) {
   } else if (n.role === 'scenario') {
     actions.push(`<button type="button" class="msg-act" data-action="chat-edit" data-id="${esc(n.id)}" title="Edit opening scene" aria-label="Edit opening scene">${icon('pencil')}</button>`);
   }
-  if (n.role === 'char' && !env && aiEditOn) {
-    actions.push(`<button type="button" class="msg-act" data-action="chat-ai-edit" data-id="${esc(n.id)}" title="Rewrite with AI" aria-label="Rewrite with AI">${icon('sparkles')}</button>`);
+  if (n.role === 'char' && aiEditOn) {
+    actions.push(`<button type="button" class="msg-act ai-edit-act" data-action="chat-ai-edit" data-id="${esc(n.id)}" title="Rewrite with AI" aria-label="Rewrite with AI">${icon('sparkles')}</button>`);
   }
   if (n.role === 'char' || n.role === 'scenario') {
     actions.push(`<button type="button" class="msg-act" data-action="chat-insert-ooc" data-id="${esc(n.id)}" title="Insert directive after this" aria-label="Insert directive after this">${icon('zap')}</button>`);
