@@ -590,7 +590,7 @@ const SETTINGS_DEFAULTS = {
   bgOpacity: 0.35,
   bgBlur: 0,
   panelBlur: 0,
-  panelDim: 0.5,
+  panelDim: 1,
   actionDim: 0.72,
   bgMode: 'single',
   bgSingleCharId: null,
@@ -629,6 +629,7 @@ const SETTINGS_DEFAULTS = {
 };
 
 const POSES_SEED_FLAG = 'poses.seeded.v1';
+const PANEL_DIM_MIGRATION_FLAG = 'panelDim.default.v1';
 
 const clamp = (n, lo, hi, dflt) => {
   const v = Number(n);
@@ -641,7 +642,7 @@ function getSettings() {
   out.activePersonalityId = first ? first.id : null;
   const rows = db.prepare('SELECT key, value FROM settings').all();
   for (const r of rows) {
-    if (r.key === POSES_SEED_FLAG) continue;
+    if (r.key === POSES_SEED_FLAG || r.key === PANEL_DIM_MIGRATION_FLAG) continue;
     try { out[r.key] = JSON.parse(r.value); } catch { out[r.key] = r.value; }
   }
   if (out.poseModel === 'gpt-5.6-luna-load-balanced') {
@@ -649,6 +650,24 @@ function getSettings() {
   }
   return out;
 }
+
+/* The first release of panelDim defaulted to 0.5, which made chat panels too
+   transparent to visibly darken the artwork. Restore the original dark glass
+   for anyone who saved that default; users can still lower the slider later. */
+(function migratePanelDimDefault() {
+  const done = db.prepare('SELECT value FROM settings WHERE key = ?').get(PANEL_DIM_MIGRATION_FLAG);
+  if (done) return;
+  const row = db.prepare('SELECT value FROM settings WHERE key = ?').get('panelDim');
+  if (row) {
+    let cur;
+    try { cur = JSON.parse(row.value); } catch { cur = Number(row.value); }
+    if (Number(cur) === 0.5) {
+      db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
+        .run('panelDim', JSON.stringify(1));
+    }
+  }
+  db.prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)').run(PANEL_DIM_MIGRATION_FLAG, '1');
+})();
 
 function updateSettings(patch) {
   const allowed = [
@@ -667,7 +686,7 @@ function updateSettings(patch) {
     if (k === 'bgOpacity') v = clamp(v, 0, 1, 0.35);
     if (k === 'bgBlur') v = clamp(v, 0, 24, 0);
     if (k === 'panelBlur') v = clamp(v, 0, 24, 0);
-    if (k === 'panelDim') v = clamp(v, 0, 1, 0.5);
+    if (k === 'panelDim') v = clamp(v, 0, 1, 1);
     if (k === 'bgMode') v = ['single', 'split-tb', 'split-lr'].includes(String(v)) ? String(v) : 'single';
     if (k === 'bgFit') v = ['cover', 'contain'].includes(String(v)) ? String(v) : 'contain';
     if (k === 'bgSingleCharId') v = v || null;

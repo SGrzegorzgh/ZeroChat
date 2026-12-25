@@ -127,7 +127,7 @@ export function applyChatVars() {
   const op = Math.min(1, Math.max(0, Number.isFinite(+s.bgOpacity) ? +s.bgOpacity : 0.35));
   const blur = Math.min(24, Math.max(0, Number.isFinite(+s.bgBlur) ? +s.bgBlur : 0));
   const panelBlur = Math.min(24, Math.max(0, Number.isFinite(+s.panelBlur) ? +s.panelBlur : 0));
-  const panelDim = Math.min(1, Math.max(0, Number.isFinite(+s.panelDim) ? +s.panelDim : 0.5));
+  const panelDim = Math.min(1, Math.max(0, Number.isFinite(+s.panelDim) ? +s.panelDim : 1));
   const dim = Math.min(1, Math.max(0.3, Number.isFinite(+s.actionDim) ? +s.actionDim : 0.72));
   root.style.setProperty('--bg-op', String(op));
   root.style.setProperty('--bg-blur', blur + 'px');
