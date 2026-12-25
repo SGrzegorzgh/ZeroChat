@@ -588,7 +588,6 @@ const SETTINGS_DEFAULTS = {
   model: 'anthropic/claude-3.5-sonnet',
   temperature: 0.8,
   bgOpacity: 0.35,
-  bgDim: 0.35,
   bgBlur: 0,
   panelBlur: 0,
   panelDim: 1,
@@ -643,7 +642,7 @@ function getSettings() {
   out.activePersonalityId = first ? first.id : null;
   const rows = db.prepare('SELECT key, value FROM settings').all();
   for (const r of rows) {
-    if (r.key === POSES_SEED_FLAG || r.key === PANEL_DIM_MIGRATION_FLAG) continue;
+    if (r.key === POSES_SEED_FLAG || r.key === PANEL_DIM_MIGRATION_FLAG || r.key === 'bgDim') continue;
     try { out[r.key] = JSON.parse(r.value); } catch { out[r.key] = r.value; }
   }
   if (out.poseModel === 'gpt-5.6-luna-load-balanced') {
@@ -673,7 +672,7 @@ function getSettings() {
 function updateSettings(patch) {
   const allowed = [
     'provider', 'baseUrl', 'apiKey', 'model', 'temperature', 'activePersonalityId', 'activePresetId',
-    'bgOpacity', 'bgDim', 'bgBlur', 'panelBlur', 'panelDim', 'actionDim', 'bgMode', 'bgSingleCharId', 'bgFit', 'poseAgent', 'poseProvider', 'poseBaseUrl', 'poseApiKey',
+    'bgOpacity', 'bgBlur', 'panelBlur', 'panelDim', 'actionDim', 'bgMode', 'bgSingleCharId', 'bgFit', 'poseAgent', 'poseProvider', 'poseBaseUrl', 'poseApiKey',
     'poseModel', 'poseLikelihood', 'poseRecheck', 'poseContextCount', 'agentImageModel', 'agentImageEditModel',
     'agentImageBaseUrl', 'agentImageApiKey', 'agentReasoning',
     'agentOverride', 'agentProvider', 'agentBaseUrl', 'agentApiKey', 'agentModel', 'agentMaxIterations',
@@ -685,7 +684,6 @@ function updateSettings(patch) {
     if (!(k in patch)) continue;
     let v = patch[k];
     if (k === 'bgOpacity') v = clamp(v, 0, 1, 0.35);
-    if (k === 'bgDim') v = clamp(v, 0, 1, 0.35);
     if (k === 'bgBlur') v = clamp(v, 0, 24, 0);
     if (k === 'panelBlur') v = clamp(v, 0, 24, 0);
     if (k === 'panelDim') v = clamp(v, 0, 1, 1);
