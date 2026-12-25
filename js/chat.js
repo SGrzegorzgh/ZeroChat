@@ -773,10 +773,16 @@ function handleStreamEvent(ev, s) {
     return;
   }
   if (ev.type === 'pose') {
-    if (ev.reset) s.chat.poseId = ev.poseId || null;
-    else if (ev.poseId) s.chat.poseId = ev.poseId;
+    const isPrimaryPose = !ev.characterId || ev.characterId === s.chat.characterId;
+    if (isPrimaryPose) {
+      if (ev.reset) s.chat.poseId = ev.poseId || null;
+      else if (ev.poseId) s.chat.poseId = ev.poseId;
+    }
     if (isCurrentChatView(s.chatId)) applyChatBg();
-    if (ev.poseName) toast(ev.reset ? `Back to ${ev.poseName}` : `Pose: ${ev.poseName}`, 'info', 1500);
+    if (ev.poseName) {
+      const who = ev.charName && isMultiChat(s.chat) ? `${ev.charName} — ` : '';
+      toast(ev.reset ? `Back to ${ev.poseName}` : `${who}Pose: ${ev.poseName}`, 'info', 1500);
+    }
     return;
   }
   if (ev.type === 'title' && ev.title) {

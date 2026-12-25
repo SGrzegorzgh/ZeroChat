@@ -347,12 +347,23 @@ function attachedCharactersBlock(ids, persona, chatOrScenario = null) {
   return `[Attached saved character${blocks.length > 1 ? 's' : ''} the user may encounter in this scene. If the directive brings a character in, portray them faithfully using the sheet below; otherwise they stay off-screen until the directive calls for them.]\n\n${blocks.join('\n\n')}`;
 }
 
+function nodeCharacter(n, chatOrScenario, fallbackChar) {
+  if (!n || n.role !== 'char')
+    return fallbackChar || null;
+  const id = n.characterId || chatOrScenario?.characterId || chatOrScenario?.character_id || fallbackChar?.id;
+  const c = id ? db.getCharacter(id) : null;
+  return c || fallbackChar || null;
+}
+
 function buildTurns(pathNodes, char, persona, chatOrScenario = null, asUser = false) {
   const turns = [];
   let hasInjection = false;
+  const isGroup = !!(chatOrScenario && Array.isArray(chatOrScenario.characterIds) && chatOrScenario.characterIds.length > 1);
+  const userName = persona ? persona.name : 'the user';
   for (const n of pathNodes) {
     if (n.role === 'scenario' || n.role === 'root') continue;
-    let content = expandPromptMacros(n.content, char, persona, chatOrScenario);
+    const speakerChar = n.role === 'char' ? (nodeCharacter(n, chatOrScenario, char) || char) : char;
+    let content = expandPromptMacros(n.content, speakerChar, persona, chatOrScenario);
     if (n.role === 'summary') {
       content = `((Summary of previous conversation up to this point: ${content}))`;
     } else if (n.role === 'injection') {
@@ -363,14 +374,17 @@ function buildTurns(pathNodes, char, persona, chatOrScenario = null, asUser = fa
     let role;
     if (asUser) {
       role = n.role === 'user' ? 'assistant' : 'user';
+      if (isGroup && n.role === 'char') {
+        const name = speakerChar ? speakerChar.name : 'Character';
+        content = `[${name}]: ${content}`;
+      }
     } else {
       if (n.role === 'char') {
         const spokeByThisChar = !n.characterId || n.characterId === char.id;
         if (spokeByThisChar) {
           role = 'assistant';
         } else {
-          const otherChar = db.getCharacter(n.characterId);
-          const name = otherChar ? otherChar.name : 'Character';
+          const name = speakerChar ? speakerChar.name : 'Character';
           content = `[${name}]: ${content}`;
           role = 'user';
         }
@@ -378,6 +392,8 @@ function buildTurns(pathNodes, char, persona, chatOrScenario = null, asUser = fa
         role = 'assistant';
       } else {
         role = 'user';
+        if (isGroup && n.role === 'user')
+          content = `${userName}: ${content}`;
       }
     }
     const last = turns[turns.length - 1];
@@ -451,9 +467,16 @@ function buildSystemText(char, persona, hasInjection, cfg, scenarioText, chatOrS
       .map((id) => db.getCharacter(id))
       .filter(Boolean);
     if (otherChars.length) {
-      parts.push(`Other characters present in this shared scene:\n` +
-        otherChars.map((oc) => `- "${oc.name}": ${ex(oc.description) || 'Present in scene.'}`).join('\n') +
-        `\nONE SPEAKER PER REPLY — you write ONLY "${char.name}". Every word of this reply is ${char.name} speaking or acting (narration: ${char.name} as "she"/"he"/name and "${userName}" as "you"; dialogue: ${char.name} as "I").
+      const rosterNames = [char, ...otherChars].map((c) => `"${c.name}"`).join(', ');
+      const rosterDescriptions = otherChars.map((oc) => {
+        const ocEx = (text) => expandPromptMacros(text, oc, persona, chatOrScenario);
+        return `- "${oc.name}" (character id: ${oc.id}): ${ocEx(oc.description) || 'Present in scene.'}`;
+      }).join('\n');
+      parts.push(`Other characters present in this shared scene:\n${rosterDescriptions}
+CHARACTER IDENTITY RULES:
+- You are writing ONLY "${char.name}" (character id: ${char.id}) in this reply. Every word and action must come from ${char.name}'s own persona, knowledge, voice and pronouns.
+- Other characters in this scene: ${rosterNames}. Each has their own separate persona and identity; never swap personas, names, pronouns or voices between them.
+- History label convention: prior lines prefixed "[Character Name]: ..." belong to that named character, never to another character and never to "${userName}". User lines are prefixed "${userName}:" (or appear as plain user turns when unprefixed); those belong only to "${userName}".
 - NEVER write dialogue for anyone else: no "Rex: ..." lines, no quoted speech invented for "${userName}" or another character, nothing like *Rex says "..."*. If a quoted line appears in your reply, it is ${char.name} speaking, and no one else.
 - NEVER narrate another character's deliberate actions or reactions as if you controlled them, and never imitate their voice.
 - You MAY notice them from ${char.name}'s own point of view (*${char.name} glances over, waiting to see what ${otherChars[0].name} does*) — but leave their answer unwritten. The scene will hand them the reply; your job is only your own beat.`);
@@ -731,11 +754,12 @@ async function manageChatContextWindow(chat, tipNodeId, settings) {
 
     const transcript = toProcessNodes.map((n) => {
       let sender = n.role === 'user' ? userName : charName;
-      if (n.role === 'char' && n.characterId) {
-        const c = db.getCharacter(n.characterId);
-        if (c) sender = c.name;
+      let nodeChar = char;
+      if (n.role === 'char') {
+        nodeChar = nodeCharacter(n, chat, char) || char;
+        if (nodeChar && nodeChar.name) sender = nodeChar.name;
       }
-      return `${sender}: ${expandPromptMacros(n.content || '', char, persona, chat)}`;
+      return `${sender}: ${expandPromptMacros(n.content || '', nodeChar, persona, chat)}`;
     }).join('\n\n');
 
     const sysPrompt = [
@@ -811,8 +835,9 @@ async function generateChatTitle(chatId) {
   const userName = persona ? persona.name : 'User';
 
   const snippet = msgs.map((n) => {
-    const sender = n.role === 'user' ? userName : (n.characterId ? (db.getCharacter(n.characterId)?.name || charName) : charName);
-    return `${sender}: ${expandPromptMacros(n.content || '', char, persona, chat).slice(0, 160)}`;
+    const nodeChar = n.role === 'char' ? (nodeCharacter(n, chat, char) || char) : char;
+    const sender = n.role === 'user' ? userName : (nodeChar ? nodeChar.name : charName);
+    return `${sender}: ${expandPromptMacros(n.content || '', nodeChar, persona, chat).slice(0, 160)}`;
   }).join('\n');
 
   const sysPrompt = 'You are a creative title generator for roleplay chats. Generate a short, evocative 2-5 word title for the given conversation. The title MUST be under 40 characters. Return ONLY the title text, with no quotes, punctuation, or explanations.';
@@ -864,12 +889,17 @@ function buildGroupTurnSystem({ char, persona, chat, cfg, maxBeats }) {
   if (sc) parts.push(`The scenario of the conversation:\n${ex(sc)}`);
   const roster = (chat.characterIds || []).map((id) => db.getCharacter(id)).filter(Boolean);
   if (roster.length) {
-    parts.push(`Characters in this shared scene:\n` + roster.map((c) => `- "${c.name}": ${ex(c.description, c) || 'Present in scene.'}`).join('\n'));
+    parts.push(`Characters in this shared scene (each has their own persona and identity):\n` +
+      roster.map((c) => `- "${c.name}" (character id: ${c.id}): ${ex(c.description, c) || 'Present in scene.'}`).join('\n'));
   }
   const otherChars = roster.filter((c) => c.id !== char.id);
   const secondExample = otherChars[0] ? otherChars[0].name : 'Second Character';
 
   parts.push(styleLine(char, userName));
+  parts.push(`CHARACTER IDENTITY RULES:
+- The opening speaker for this turn is "${char.name}" (character id: ${char.id}). Every later [Name] beat belongs to the roster character with that exact name.
+- History convention: assistant turns are prior replies by "${char.name}"; user turns prefixed "[Character Name]: ..." are prior replies by that other character; user turns prefixed "${userName}:" (or plain user turns without a [Name]: prefix) are "${userName}".
+- Keep every character's persona, pronouns, knowledge, voice and actions separate. A character speaks and acts only as themselves, from their own persona — never swap names/personas between characters, never write another character's dialogue or deliberate actions, and never write "${userName}"'s lines or actions.`);
   parts.push(`MULTI-CHARACTER LENGTH & PACING RULE: each beat stays concise — one or two short sentences of action/expression and 1-2 lines of dialogue — roughly two-thirds of a typical 1-on-1 response, even if the preset asks for long texts.`);
   parts.push(`WHOLE-TURN OUTPUT FORMAT — write the next whole character talk in ONE response:
 - Output only character turns, separating each character's reply with their name in brackets:
@@ -1078,9 +1108,10 @@ function createGroupTurnParser({ roster, initialCharId, initialCharName, onBeatS
 }
 
 /* Runs one whole multi-character turn with a single streaming request and
-   persists each beat as its own chat-tree node (pose stamping for the first
-   beat like a normal reply). Returns the fresh chat and the last node. */
-async function runGroupTurn({ chat, anchorId, primary, persona, settings, poses, posesEnabled, signal, emit, genRecord }) {
+   persists each beat as its own chat-tree node. The pose director runs for
+   each speaker's beat using that speaker's own poses and current pose on the
+   branch. Returns the fresh chat and the last node. */
+async function runGroupTurn({ chat, anchorId, primary, persona, settings, signal, emit, genRecord }) {
   const fresh = db.getChat(chat.id);
   const rosterIds = (fresh && fresh.characterIds) || [];
   const maxBeats = Math.max(1, Math.min(rosterIds.length, Number(settings.multiCharMaxRounds) || 2));
@@ -1088,9 +1119,23 @@ async function runGroupTurn({ chat, anchorId, primary, persona, settings, poses,
 
   let lastId = anchorId;
   let lastNode = null;
-  let sawBeat = false;
   let beatCount = 0;
   let startedBeats = 0;
+
+  const poseDirectorOn = !!poseCfg(settings).enabled && !primary.isEnvironment;
+
+  function currentPoseIdForSpeaker(speaker, currentChat, parentId) {
+    const path = db.pathNodes(currentChat.tree, parentId || db.treeTip(currentChat.tree));
+    for (let i = path.length - 1; i >= 0; i--) {
+      const n = path[i];
+      if (n.role !== 'char' || !n.poseId) continue;
+      const nodeCharId = n.characterId || currentChat.characterId;
+      if (nodeCharId === speaker.id) return n.poseId;
+    }
+    if (speaker.id === currentChat.characterId && currentChat.poseId)
+      return currentChat.poseId;
+    return null;
+  }
 
   async function beatDone(beat) {
     beatCount++;
@@ -1098,22 +1143,40 @@ async function runGroupTurn({ chat, anchorId, primary, persona, settings, poses,
     if (!text) return;
     const speaker = db.getCharacter(beat.charId) || primary;
     let poseId = null;
-    if (!sawBeat && posesEnabled) {
-      sawBeat = true;
+    let poseEvent = null;
+    if (poseDirectorOn && speaker && speaker.posesEnabled !== false) {
       try {
-        const posePromise = runPoseAgent({ char: speaker, persona, chat: fresh, poses, currentPoseId: fresh.poseId, replyText: text, settings, signal });
-        const pose = await Promise.race([posePromise, new Promise((r) => setTimeout(() => r(null), 6000))]);
-        if (pose && pose.changed) {
-          try { db.setChatPose(chat.id, pose.poseId); } catch {}
-          try { emit({ type: 'pose', poseId: pose.poseId, poseName: pose.poseName, confidence: pose.confidence }); } catch {}
-          poseId = pose.poseId;
+        const speakerPoses = db.getPoses(speaker.id, { withImages: false });
+        const candidates = speakerPoses.filter((p) => p.hasImage || p.image);
+        if (candidates.length) {
+          const currentChat = db.getChat(chat.id);
+          const currentPoseId = currentPoseIdForSpeaker(speaker, currentChat, lastId);
+          const posePromise = runPoseAgent({
+            char: speaker, persona, chat: currentChat, poses: speakerPoses,
+            currentPoseId, replyText: text, settings, signal,
+          });
+          const pose = await Promise.race([posePromise, new Promise((r) => setTimeout(() => r(null), 6000))]);
+          if (pose && pose.changed) {
+            if (speaker.id === currentChat.characterId) {
+              try { db.setChatPose(chat.id, pose.poseId); } catch {}
+            }
+            poseId = pose.poseId;
+            poseEvent = {
+              type: 'pose', poseId: pose.poseId, poseName: pose.poseName,
+              confidence: pose.confidence,
+              characterId: speaker.id, charName: speaker.name,
+            };
+          }
         }
       } catch (e) { console.error('[pose/jev] director failed:', e.message); }
     }
-    const reply = db.addReply(chat.id, lastId, text, { characterId: beat.charId, poseId });
+    const reply = db.addReply(chat.id, lastId, text, { characterId: speaker.id, poseId });
     lastId = reply.id;
     lastNode = reply;
     emit({ type: 'reply_saved', chat: db.getChat(chat.id), node: reply });
+    if (poseEvent) {
+      try { emit(poseEvent); } catch {}
+    }
   }
 
   // Saves run strictly in beat order, even when the pose agent stalls the
@@ -1494,39 +1557,65 @@ async function runPoseAgent({ char, persona, chat, poses, currentPoseId, replyTe
 
     // Criteria: provide an option to stay on the current pose/scene, plus each candidate pose
     const criteria = {};
-    criteria['keep_current'] = `Keep current pose ("${currentPose.name}"). Character is still actively performing this action or posture, or no other candidate pose fits the new situation.`;
+    criteria['keep_current'] = `Keep ${char.name}'s current pose ("${currentPose.name}"). ${char.name} is still actively performing this action or posture, or no other candidate pose fits the new situation.`;
 
     for (const p of candidates) {
       const desc = (p.description || '').trim();
-      criteria[p.id] = desc ? `${p.name} — ${desc}` : `Character in ${p.name} pose`;
+      criteria[p.id] = desc ? `${char.name} — ${p.name}: ${desc}` : `${char.name} in "${p.name}" pose`;
     }
+
+    const userName = persona ? persona.name : 'User';
+    const isGroup = !!(chat && Array.isArray(chat.characterIds) && chat.characterIds.length > 1);
+    const groupCharacters = isGroup
+      ? chat.characterIds.map((id) => db.getCharacter(id)).filter(Boolean)
+      : [];
+    const otherNames = groupCharacters.filter((c) => c.id !== char.id).map((c) => c.name);
 
     const state = {
       character: char.name,
+      character_id: char.id || null,
+      pose_target: char.name,
+      chat_type: isGroup ? 'group' : 'single',
       current_pose: currentPose.description
         ? `${currentPose.name} (${currentPose.description})`
         : currentPose.name,
       latest_reply: String(replyText || '').trim(),
     };
+    if (isGroup) {
+      state.group_characters = groupCharacters.map((c) => `${c.name} (character id ${c.id})`).join(', ');
+      state.pose_target_instruction = `Change ONLY ${char.name}'s pose. Other characters present: ${otherNames.join(', ') || 'none'}.`;
+    }
 
     const contextCount = typeof cfg.contextCount === 'number' ? cfg.contextCount : 3;
     if (chat && chat.tree && contextCount > 0) {
       const tip = db.treeTip(chat.tree);
       if (tip) {
-        const { turns } = buildTurns(db.pathNodes(chat.tree, tip), char, persona, chat);
-        const recent = turns.slice(-contextCount);
-        if (recent.length) {
-          state.recent_dialogue = recent
-            .map((t) => {
-              const speaker = t.role === 'assistant' ? char.name : (persona ? persona.name : 'User');
-              return `${speaker}: ${String(t.content || '').trim()}`;
-            })
-            .join('\n\n');
+        const labeled = [];
+        for (const n of db.pathNodes(chat.tree, tip)) {
+          if (n.role === 'scenario' || n.role === 'root') continue;
+          const speakerChar = n.role === 'char' ? (nodeCharacter(n, chat, char) || char) : char;
+          const expanded = expandPromptMacros(n.content || '', speakerChar, persona, chat);
+          if (n.role === 'summary') {
+            labeled.push(`Summary of earlier events: ${expanded}`);
+          } else if (n.role === 'injection') {
+            labeled.push(`OOC directive from ${userName}: ${expanded}`);
+          } else if (n.role === 'user') {
+            labeled.push(`${userName}: ${expanded}`);
+          } else if (n.role === 'char') {
+            const name = speakerChar ? speakerChar.name : char.name;
+            labeled.push(`${name}: ${expanded}`);
+          }
         }
+        const recent = labeled.slice(-Math.max(1, contextCount));
+        if (recent.length)
+          state.recent_dialogue = recent.join('\n\n');
       }
     }
 
-    const instructions = `Analyze ${char.name}'s current physical actions, posture, location, and situation at the end of the latest reply. If ${char.name} has stopped what they were doing or changed posture from "${currentPose.name}", select the candidate pose that best matches their new posture or situation. If they are still actively performing the action depicted by "${currentPose.name}", or if no other candidate pose fits, select keep_current.`;
+    const groupInstructions = isGroup
+      ? ` This is a GROUP chat and the pose subject is ${char.name} (character id ${char.id}) ONLY — not ${otherNames.join(', ') || 'anyone else'}. recent_dialogue is labeled per speaker; judge only ${char.name}'s own actions, posture and situation at the end of ${char.name}'s latest reply. Other characters' actions, dialogue or poses must not be attributed to ${char.name}.`
+      : '';
+    const instructions = `You are choosing the next pose for ${char.name} only.${groupInstructions} Analyze ${char.name}'s current physical actions, posture, location, and situation at the end of ${char.name}'s latest reply. If ${char.name} has stopped what they were doing or changed posture from "${currentPose.name}", select the candidate pose that best matches ${char.name}'s new posture or situation. If ${char.name} is still actively performing the action depicted by "${currentPose.name}", or if no other candidate pose fits, select keep_current.`;
 
     const model = cfg.model || (cfg.provider === 'openrouter' ? 'typesafe/jev-1.13' : 'jev');
     const url = resolveDecisionsUrl(cfg);
@@ -4694,7 +4783,7 @@ function scenarioInspirationBlock(ids, chars, persona) {
         if (Array.isArray(currentChat.characterIds) && currentChat.characterIds.length > 1 && !ctrl.signal.aborted) {
           const turn = await runGroupTurn({
             chat, anchorId: node.id, primary: char, persona, settings,
-            poses, posesEnabled: poseEnabled, signal: ctrl.signal, emit, genRecord,
+            signal: ctrl.signal, emit, genRecord,
           });
           let reply = turn.node;
           let freshChat = turn.chat;
@@ -4825,7 +4914,7 @@ function scenarioInspirationBlock(ids, chars, persona) {
     const replaced = db.activeChildId(chat.tree, parentId);
     if (!asUser && replaced && parentId !== db.treeTip(chat.tree)) {
       try {
-        resetPose = db.poseBefore(chat.id, replaced);
+        resetPose = db.poseBefore(chat.id, replaced, chat.characterId);
         db.setChatPose(chat.id, resetPose);
         chat.poseId = resetPose;
         didReset = true;
@@ -4859,7 +4948,7 @@ function scenarioInspirationBlock(ids, chars, persona) {
         if (isGroup && !ctrl.signal.aborted) {
           const turn = await runGroupTurn({
             chat, anchorId: groupAnchorId, primary: char, persona, settings,
-            poses, posesEnabled: poseEnabled, signal: ctrl.signal, emit, genRecord,
+            signal: ctrl.signal, emit, genRecord,
           });
           let reply = turn.node;
           let freshChat = turn.chat;
@@ -5044,7 +5133,7 @@ function scenarioInspirationBlock(ids, chars, persona) {
 
       if (!editedText) throw new Error('AI produced an empty response edit');
       const newNode = db.editNode(chatId, nodeId, editedText);
-      try { db.setChatPose(chatId, db.poseAtTip(chatId)); } catch {}
+      try { db.setChatPose(chatId, db.poseAtTip(chatId, chat.characterId)); } catch {}
       return send(res, 200, { chat: db.getChat(chatId), node: newNode });
     } catch (e) {
       return send(res, 400, { error: e.message });
@@ -5064,7 +5153,7 @@ function scenarioInspirationBlock(ids, chars, persona) {
       catch (e) { return send(res, 400, { error: e.message }); }
       // The edited message is a fresh variant with no pose of its own, so the
       // image follows the history of the branch now on screen.
-      try { db.setChatPose(chatId, db.poseAtTip(chatId)); } catch {}
+      try { db.setChatPose(chatId, db.poseAtTip(chatId, chat.characterId)); } catch {}
       return send(res, 200, { chat: db.getChat(chatId), node });
     }
     if (req.method === 'DELETE') {
@@ -5072,19 +5161,20 @@ function scenarioInspirationBlock(ids, chars, persona) {
       catch (e) { return send(res, 400, { error: e.message }); }
       // The deleted message and its stamps are gone: fall back to the shot that
       // was showing before it, rather than leaving its image on screen.
-      try { db.setChatPose(chatId, db.poseAtTip(chatId)); } catch {}
+      try { db.setChatPose(chatId, db.poseAtTip(chatId, chat.characterId)); } catch {}
       return send(res, 200, { chat: db.getChat(chatId) });
     }
   }
 
   if ((m = p.match(/^\/api\/chats\/([\w-]+)\/switch$/)) && req.method === 'POST') {
     const chatId = m[1];
-    if (!db.getChat(chatId)) return send(res, 404, { error: 'Chat not found' });
+    const chat = db.getChat(chatId);
+    if (!chat) return send(res, 404, { error: 'Chat not found' });
     try { db.switchNode(chatId, body.nodeId); }
     catch (e) { return send(res, 400, { error: e.message }); }
     // Another version of a message is now on screen, so the image follows that
     // version's history instead of the one just navigated away from.
-    try { db.setChatPose(chatId, db.poseAtTip(chatId)); } catch {}
+    try { db.setChatPose(chatId, db.poseAtTip(chatId, chat.characterId)); } catch {}
     return send(res, 200, { chat: db.getChat(chatId) });
   }
 

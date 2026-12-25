@@ -1250,15 +1250,21 @@ function activeChildId(tree, parentId) {
 
    `uptoId` stops the walk early so the answer can be the shot that was showing
    *before* a given message — what a discarded message must fall back to. */
-function poseOnPath(chatId, uptoId = null) {
+function poseOnPath(chatId, uptoId = null, characterId = null) {
   const tree = getTree(chatId);
+  let ownerId = characterId;
+  if (!ownerId) {
+    const row = db.prepare('SELECT character_id FROM chats WHERE id = ?').get(chatId);
+    ownerId = row ? row.character_id : null;
+  }
   let cur = tree.nodes.root;
   let poseId = null;
   let guard = 0;
   while (cur.children.length && guard++ < 1000) {
     const n = tree.nodes[childOnActivePath(cur)];
     if (!n || n.id === uptoId) break;
-    if (n.poseId) poseId = n.poseId;
+    if (n.poseId && (!characterId || (n.characterId || ownerId) === characterId))
+      poseId = n.poseId;
     cur = n;
   }
   return poseId;
@@ -1266,15 +1272,15 @@ function poseOnPath(chatId, uptoId = null) {
 
 /* The shot on screen before `nodeId` was written — used when a message is being
    re-generated, i.e. while the old branch is still the active one. */
-function poseBefore(chatId, nodeId) {
-  return poseOnPath(chatId, nodeId);
+function poseBefore(chatId, nodeId, characterId = null) {
+  return poseOnPath(chatId, nodeId, characterId);
 }
 
 /* The shot for whatever branch is on screen right now. Recomputed after a
    delete, edit or version switch so no image is left over from the branch the
    user just navigated away from. */
-function poseAtTip(chatId) {
-  return poseOnPath(chatId);
+function poseAtTip(chatId, characterId = null) {
+  return poseOnPath(chatId, null, characterId);
 }
 
 function addNode(chatId, role, content, parentId, extra = null) {
